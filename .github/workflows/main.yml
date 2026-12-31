@@ -84,7 +84,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "${{ runner.temp }}/device-build.log" 2>&1 || { grep -E "error:|BUILD FAILED|failed" "${{ runner.temp }}/device-build.log" | head -100; exit 1; }
+            build > "${{ runner.temp }}/device-build.log" 2>&1 || { grep -E "error:|note:|BUILD FAILED|failed" "${{ runner.temp }}/device-build.log" | head -100; exit 1; }
 
       - name: Package unsigned IPA
         id: ipa
@@ -129,7 +129,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "${{ runner.temp }}/simulator-build.log" 2>&1 || { grep -E "error:|BUILD FAILED" "${{ runner.temp }}/simulator-build.log" | head -100; exit 1; }
+            build > "${{ runner.temp }}/simulator-build.log" 2>&1 || { grep -E "error:|note:|BUILD FAILED" "${{ runner.temp }}/simulator-build.log" | head -100; exit 1; }
           app="$(find "${{ runner.temp }}/DerivedData/simulator/Build/Products" -maxdepth 2 -name 'AngelLive.app' -print -quit)"
           test -n "$app"
           test -f "$app/Plugins/chaturbate_live/manifest.json"
