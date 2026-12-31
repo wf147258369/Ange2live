@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - name: Unzip source if present
         run: |
-          if [ -f source.zip ]; then unzip -o -q source.zip; fi
+          if [ -f source.zip ]; then unzip -n -q source.zip; fi
           ls
 
       - name: Verify Xcode toolchain
