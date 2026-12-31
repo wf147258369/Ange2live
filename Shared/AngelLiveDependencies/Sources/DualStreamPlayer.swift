@@ -383,7 +383,7 @@ import AppKit
         audioAlignmentCount += 1
         audio.isMuted = true
         audio.pause()
-        audio.seek(time: target) { [weak self, weak audio] succeeded in
+        audio.seek(time: target) { [weak self, weak audio] succeeded in Task { @MainActor in
             guard let self, let audio, self.generation == itemToken,
                   self.alignmentGeneration == seekToken, self.audio === audio else { return }
             self.aligning = false
@@ -395,6 +395,7 @@ import AppKit
             }
             // The primary may have paused or started buffering during this seek.
             self.synchronizeAudio()
+            }
         }
     }
 
