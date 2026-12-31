@@ -1,0 +1,164 @@
+name: Build unsigned IPA
+
+# Builds the iOS app (bundled Plugins/ + MPV player) and packages an
+# unsigned .ipa for self-signing. Player is libmpv via mpvkit/MPVKit 1.1.1
+# (Libmpv.xcframework has an ios-arm64 device slice, verified), behind a
+# local KSPlayer/KSPlayerUI-compatible shim in Shared/KSPlayerShim.
+# Engines: MPV (default) / VLC (MobileVLCKit-SPM 3.7.3, ios-arm64) / 系统 AVPlayer,
+# selectable in 播放设置 > 播放引擎.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-ipa:
+    name: Build unsigned IPA (iOS)
+    # Same preview runner + Xcode as ci.yml; the project needs Xcode 27.1.
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unzip source if present
+        run: |
+          if [ -f source.zip ]; then unzip -o -q source.zip; fi
+          ls
+
+      - name: Verify Xcode toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # Xcode 27 ships Metal as an optional component; KSPlayer compiles a
+      # Metal shader resource. Same step as ci.yml.
+      - name: Install Metal Toolchain when missing
+        run: |
+          if xcrun --sdk macosx metal -v; then
+            exit 0
+          fi
+          xcodebuild -downloadComponent metalToolchain
+          xcrun --kill-cache
+          for attempt in {1..12}; do
+            if xcrun --sdk macosx metal -v; then
+              exit 0
+            fi
+            echo "Waiting for Metal Toolchain registration (attempt ${attempt}/12)..."
+            sleep 5
+            xcrun --kill-cache
+          done
+          echo "::error::Metal Toolchain was downloaded but did not become available"
+          exit 1
+
+      - name: Build for iOS device (unsigned)
+        id: device
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace AngelLive.xcworkspace \
+            -scheme AngelLive \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/SourcePackages" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData/device" \
+            -skipPackagePluginValidation \
+            -scmProvider system \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 | tee "${{ runner.temp }}/device-build.log"
+
+      - name: Package unsigned IPA
+        id: ipa
+        if: steps.device.outcome == 'success'
+        run: |
+          app="$(find "${{ runner.temp }}/DerivedData/device/Build/Products" -maxdepth 2 -name 'AngelLive.app' -print -quit)"
+          test -n "$app"
+          test -f "$app/Plugins/chaturbate_live/manifest.json"
+          test -f "$app/Plugins/stripchat_live/manifest.json"
+          mkdir -p "${{ runner.temp }}/Payload"
+          cp -R "$app" "${{ runner.temp }}/Payload/"
+          cd "${{ runner.temp }}"
+          zip -qry AngelLive-unsigned.ipa Payload
+          ls -lh AngelLive-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        if: steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AngelLive-unsigned-ipa
+          path: ${{ runner.temp }}/AngelLive-unsigned.ipa
+          if-no-files-found: error
+
+      # Fallback if the device build fails: prove the app
+      # (including bundled plugins) builds, as a simulator artifact.
+      - name: Build for iOS Simulator (fallback verification)
+        id: simulator
+        if: steps.device.outcome != 'success'
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace AngelLive.xcworkspace \
+            -scheme AngelLive \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/SourcePackages" \
+            -derivedDataPath "${{ runner.temp }}/DerivedData/simulator" \
+            -skipPackagePluginValidation \
+            -scmProvider system \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 | tee "${{ runner.temp }}/simulator-build.log"
+          app="$(find "${{ runner.temp }}/DerivedData/simulator/Build/Products" -maxdepth 2 -name 'AngelLive.app' -print -quit)"
+          test -n "$app"
+          test -f "$app/Plugins/chaturbate_live/manifest.json"
+          test -f "$app/Plugins/stripchat_live/manifest.json"
+          echo "Bundled plugins present in simulator app:"
+          find "$app/Plugins" -name manifest.json
+
+      - name: Upload simulator app (NOT installable on iPhone)
+        if: steps.simulator.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AngelLive-simulator-app-NOT-for-iphone
+          path: ${{ runner.temp }}/DerivedData/simulator/Build/Products/Release-iphonesimulator/AngelLive.app
+          if-no-files-found: error
+
+      - name: Report result
+        if: always()
+        run: |
+          if [[ "${{ steps.ipa.outcome }}" == "success" ]]; then
+            echo "### Unsigned IPA built: artifact \`AngelLive-unsigned-ipa\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "### No device IPA produced"
+            echo ""
+            echo "Device build failed; see device-build.log. A simulator build"
+            echo "artifact was uploaded instead for verification; it cannot be"
+            echo "installed on a real iPhone."
+            echo "for verification; it cannot be installed on a real iPhone."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Device IPA build failed; see device-build.log."
+          exit 1
