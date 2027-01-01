@@ -94,7 +94,11 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     func makePlayerItem() -> AVPlayerItem {
         switch io {
         case .left(let url):
-            let headers = options.headers
+            // Host sets both "User-Agent" (options.userAgent) and
+            // "user-agent" (requestOptions); dedupe case-insensitively so
+            // AVURLAsset never sees duplicate header fields.
+            var seen = Set<String>()
+            let headers = options.headers.filter { seen.insert($0.key.lowercased()).inserted }
             if headers.isEmpty { return AVPlayerItem(url: url) }
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
             return AVPlayerItem(asset: asset)
