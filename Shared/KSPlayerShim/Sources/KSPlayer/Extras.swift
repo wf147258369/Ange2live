@@ -59,7 +59,7 @@ public final class MetalPlayView: UIView, VideoOutput {
     let metalLayer = CAMetalLayer()
     public init(options: KSOptions) {
         self.options = options
-        self.drawable = MetalDrawable(layer: metalLayer)
+        self.drawable = metalLayer
         super.init(frame: .zero)
         backgroundColor = .black
         metalLayer.framebufferOnly = true
@@ -83,11 +83,11 @@ public final class MetalPlayView: UIView, VideoOutput {
     public func enterBackground() {}
     public func enterForeground() {}
 }
-final class MetalDrawable: Drawable {
-    let layer: CAMetalLayer
-    init(layer: CAMetalLayer) { self.layer = layer }
-    func draw(frame: VideoVTBFrame, display: any DisplayEnum, pipeline: (any VideoPipeline)?) {}
-    func clear() {}
+// Host diagnostics cast `metalView.drawable as? CAMetalLayer`; the drawable
+// must therefore be the CAMetalLayer itself, as in upstream KSPlayer.
+extension CAMetalLayer: Drawable {
+    public func draw(frame: VideoVTBFrame, display: any DisplayEnum, pipeline: (any VideoPipeline)?) {}
+    public func clear() {}
 }
 extension MetalPlayView {
     // Diagnostics cast `drawable as? CAMetalLayer` in the host; expose layer.
