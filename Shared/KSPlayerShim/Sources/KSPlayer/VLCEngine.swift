@@ -97,7 +97,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
                token: KSLocalProxy.register(headers: headers), for: url) {
             playURL = proxyURL
         }
-        let media = VLCMedia(url: playURL)
+        guard let media = VLCMedia(url: playURL) else { return }
         if let userAgent = options.userAgent {
             media.addOption(":http-user-agent=\(userAgent)")
         }
@@ -175,7 +175,7 @@ extension KSVLCPlayer: VLCMediaPlayerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == token else { return }
             switch self.player.state {
-            case .playing, .buffering:
+            case .playing:
                 if self.player.videoSize != .zero {
                     self.naturalSize = self.player.videoSize
                 }
