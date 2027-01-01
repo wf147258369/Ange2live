@@ -44,6 +44,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
     private var readyNotified = false
     private var generation = 0
     private var preparedKey: String?
+    private var intentionalStop = false
 
     public var playbackRate: Float {
         get { player.rate }
@@ -79,6 +80,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
         let key = url.absoluteString + "|" + options.headers.description
         if preparedKey == key, playbackState != .stopped { return }
         preparedKey = key
+        intentionalStop = false
         generation &+= 1
         readyNotified = false
         loadState = .loading
@@ -125,6 +127,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
     }
 
     public func stop() {
+        intentionalStop = true
         generation &+= 1
         preparedKey = nil
         readyNotified = false
@@ -191,10 +194,6 @@ extension KSVLCPlayer: VLCMediaPlayerDelegate {
                 }
             case .paused:
                 self.playbackState = .paused
-            case .ended:
-                self.playbackState = .finished
-                self.delegate?.reachEndOfStream(player: self)
-                self.delegate?.finish(player: self, error: nil)
             case .error:
                 self.loadState = .stalled
                 self.playbackState = .stopped
@@ -205,7 +204,15 @@ extension KSVLCPlayer: VLCMediaPlayerDelegate {
                 self.delegate?.changeLoadState(player: self)
                 self.delegate?.finish(player: self, error: error)
             case .stopped:
-                self.playbackState = .stopped
+                // VLCKit 4 has no .ended state; an unrequested stop
+                // after playback started is end-of-stream.
+                if !self.intentionalStop, self.readyNotified {
+                    self.playbackState = .finished
+                    self.delegate?.reachEndOfStream(player: self)
+                    self.delegate?.finish(player: self, error: nil)
+                } else {
+                    self.playbackState = .stopped
+                }
             default:
                 break
             }
