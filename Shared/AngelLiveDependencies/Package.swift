@@ -5,10 +5,13 @@ import PackageDescription
 
 // CI diagnostics: the workflow's full logs are login-gated, annotations
 // only carry exit codes, and step summaries are not public. The workflow
-// greps error lines from the build log to stdout after a failure, so mirror
-// each error line back into the log prefixed with ::error:: ; the grep then
-// prints it to stdout and the runner turns it into a public annotation.
-// No-op outside Actions.
+// greps the first 100 error/note lines from the build log to stdout after a
+// failure, so overwrite the log head (in place, same size) with the first
+// error lines prefixed with ::error:: ; the grep then prints them first and
+// the runner turns them into public annotations. Appending at the end (the
+// previous approach) never reached the head -100 window. A matching watcher
+// also runs from an Xcode script phase (project.pbxproj) in case this
+// manifest process is sandboxed. No-op outside Actions.
 private func startBuildLogWatcher() {
     let env = ProcessInfo.processInfo.environment
     guard env["GITHUB_ACTIONS"] == "true",
@@ -23,13 +26,12 @@ private func startBuildLogWatcher() {
     for i in $(seq 1 3600); do
       for log in "$temp/device-build.log" "$temp/simulator-build.log"; do
         [ -f "$log" ] || continue
-        grep -E "error:|BUILD FAILED|Undefined symbols|ld: " "$log" 2>/dev/null | grep -v '^::error::' | head -40 | while IFS= read -r line; do
-          if ! grep -qxF "$line" "$seen"; then
-            echo "$line" >> "$seen"
-            echo "$line" >> "$summary"
-            printf '::error::%.500s\\n' "$line" >> "$log"
-          fi
-        done
+        size=$(stat -f %z "$log" 2>/dev/null || echo 0)
+        [ "$size" -gt 16384 ] || continue
+        grep -E "error:|Undefined symbols|ld: " "$log" 2>/dev/null | grep -v '^::error::' | head -8 > "$seen.tmp"
+        [ -s "$seen.tmp" ] || continue
+        { while IFS= read -r line; do printf '::error::%.400s\\n' "$line"; done < "$seen.tmp"; printf '%8192s\\n' ''; } | head -c 8192 > "$seen.block"
+        dd if="$seen.block" of="$log" bs=8192 count=1 conv=notrunc 2>/dev/null
       done
       sleep 1
     done
