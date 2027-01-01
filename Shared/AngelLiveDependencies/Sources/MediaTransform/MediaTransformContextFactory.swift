@@ -279,7 +279,7 @@ final class MediaTransformInput: AbstractAVIOContext, @unchecked Sendable {
                 }
                 prefix = bytes
             }
-            if position < prefix.count {
+            if position < Int64(prefix.count) {
                 let count = min(Int(size), prefix.count - Int(position))
                 prefix.withUnsafeBufferPointer {
                     buffer.update(from: $0.baseAddress!.advanced(by: Int(position)), count: count)
@@ -321,7 +321,7 @@ final class MediaTransformInput: AbstractAVIOContext, @unchecked Sendable {
             default: return -22
             }
             let (target, overflow) = base.addingReportingOverflow(offset)
-            guard !overflow, target >= 0, target <= playlist.count else { return -22 }
+            guard !overflow, target >= 0, target <= Int64(playlist.count) else { return -22 }
             position = target
             return target
         }
