@@ -52,7 +52,7 @@ public final class FormatContext: @unchecked Sendable {
         let dur = formatCtx.pointee.duration
         self.duration = dur > 0 ? Double(dur) / Double(AV_TIME_BASE) : 0
         self.bitrate = formatCtx.pointee.bit_rate
-        self.formatName = formatCtx.pointee.iformat.map { String(cString: $0.pointee.name) } ?? ""
+        self.formatName = formatCtx.pointee.iformat.flatMap { fmt in fmt.pointee.name.map { String(cString: $0) } } ?? ""
         var tracks: [FFmpegAssetTrack] = []
         let count = Int(formatCtx.pointee.nb_streams)
         if let streams = formatCtx.pointee.streams {
@@ -150,7 +150,7 @@ extension AVPlayerItem: @preconcurrency PlayerItem {
 public final class MEPlayerItem: @unchecked Sendable, PlayerItem {
     public enum Event {
         case open, startReading, startDecode, pause, resume
-        case seek(to: TimeInterval, useCache: Bool, completion: (@Sendable (Bool) -> Void)? = nil)
+        case seek(to: TimeInterval, useCache: Bool, completion: (@Sendable (Bool) -> Void)?)
         case endOfStream, close, opened
         case trackFinished(AVFoundation.AVMediaType)
         case failed(any Error)
