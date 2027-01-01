@@ -19,7 +19,7 @@ import KSPlayer
 /// KSPlayerLayer drops the media sender when it forwards state, time and finish to its coordinator.
 /// Check the sender here, before an engine retired by replacement or fallback can mutate the layer.
 @MainActor
-public final class LiveKSPlayerCallbacks: MediaPlayerDelegate {
+public final class LiveKSPlayerCallbacks: @preconcurrency MediaPlayerDelegate {
     private weak var layer: KSPlayerLayer?
     public var onPlaybackTime: ((KSPlayerLayer, TimeInterval, TimeInterval) -> Void)?
     public weak var diagnostics: PlaybackDiagnosticsSession?
