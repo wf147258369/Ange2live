@@ -312,7 +312,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         return error is CancellationError
     }
     private static func isOperationStopped(_ error: any Error) -> Bool {
-        if let error = error as? AVError, error.code == .operationStopped { return true }
+        // AVError has no operationStopped member; -11850 is the raw code.
         let nsError = error as NSError
         return nsError.domain == AVFoundationErrorDomain && nsError.code == -11850
     }
