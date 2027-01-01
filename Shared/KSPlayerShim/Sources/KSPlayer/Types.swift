@@ -210,6 +210,15 @@ public final class DefaultAudioOutput: AudioOutput {
     public var isMuted: Bool = false
     public init() {}
 }
+/// Host selects this by type (options.audioOutputType); AVPlayer renders audio
+/// itself, so this is an inert AudioOutput like DefaultAudioOutput.
+public final class AudioRendererPlayer: AudioOutput {
+    public weak var renderSource: (any AudioOutputRenderSourceDelegate)?
+    public var playbackRate: Float = 1
+    public var volume: Float = 1
+    public var isMuted: Bool = false
+    public init() {}
+}
 public protocol AudioRecognize: AnyObject {
     var subtitleID: String { get }
     var name: String { get }
