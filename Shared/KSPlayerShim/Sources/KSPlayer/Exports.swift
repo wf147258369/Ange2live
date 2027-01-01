@@ -139,6 +139,10 @@ public func av_image_copy_plane(_ dst: UnsafeMutablePointer<UInt8>, _ dstLinesiz
 
 extension URL {
     public var ffmpegString: String { absoluteString }
+    public var isSubtitle: Bool {
+        ["srt", "ass", "ssa", "vtt", "sub", "ttml", "dfxp", "sbv", "smi", "sami", "mpl", "tmp"]
+            .contains(pathExtension.lowercased())
+    }
 }
 extension Dictionary where Key == String, Value == Any {
     public var avOptions: OpaquePointer? { nil }
