@@ -108,7 +108,11 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     func makePlayerItem() -> AVPlayerItem {
         let item: AVPlayerItem
         switch io {
-        case .left(let url):
+        case .left(let rawURL):
+            // FLV is undecodable by AVPlayer (guaranteed -11850); if a
+            // plugin only handed over an FLV line, try the CDN's HLS
+            // sibling of the same stream instead.
+            let url = KSLocalProxy.hlsSibling(for: rawURL) ?? rawURL
             // Plugins hand over browser-style headers. AVFoundation must
             // not see duplicate fields (host sets both "User-Agent" and
             // "user-agent") nor fetch-metadata headers a browser would
@@ -273,10 +277,11 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
                     // instead of landing on the error page. The resource
                     // cache keeps single-use masters from being refetched.
                     if let failure, Self.isOperationStopped(failure),
-                       self.stoppedRetryCount < 2 {
+                       self.stoppedRetryCount < 3 {
                         self.stoppedRetryCount += 1
                         let retryToken = self.generation
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        let delay = 0.4 * Double(self.stoppedRetryCount)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                             guard let self, self.generation == retryToken,
                                   self.player.currentItem === item else { return }
                             self.install(item: self.makePlayerItem())
@@ -329,6 +334,12 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         var detail = "\(nsError.domain) \(nsError.code)"
         if let event = item.errorLog()?.events.last, (100...599).contains(event.errorStatusCode) {
             detail += ", HTTP \(event.errorStatusCode)"
+        }
+        // The loopback proxy knows the real upstream failure; the
+        // in-app diagnostic report carries no call records, so put it
+        // in the error text the screenshot will show.
+        if let proxyFailure = KSLocalProxy.lastFailureDescription {
+            detail += ", \(proxyFailure)"
         }
         return NSError(domain: nsError.domain, code: nsError.code, userInfo: [
             NSLocalizedDescriptionKey: "\(nsError.localizedDescription) [\(detail)]",

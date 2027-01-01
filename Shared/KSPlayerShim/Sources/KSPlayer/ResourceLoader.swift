@@ -40,6 +40,44 @@ public enum KSLocalProxy {
     public static func proxyURL(token: String, for url: URL) -> URL? {
         KSProxyServer.shared.proxyURL(token: token, for: url)
     }
+
+    /// AVPlayer cannot decode FLV, so an .flv URL is a guaranteed
+    /// -11850. Many live CDNs publish the same stream as HLS on a
+    /// sibling host/path ("...-flv-..." -> "...-hls-...", ".flv" ->
+    /// ".m3u8"); deriving it can only improve on certain failure.
+    /// Returns nil for non-FLV URLs.
+    public static func hlsSibling(for url: URL) -> URL? {
+        guard url.pathExtension.lowercased() == "flv",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        if let host = components.host {
+            components.host = host
+                .replacingOccurrences(of: "-flv-", with: "-hls-")
+                .replacingOccurrences(of: "-flv.", with: "-hls.")
+                .replacingOccurrences(of: "flv-", with: "hls-")
+        }
+        components.path = String(components.path.dropLast(3)) + "m3u8"
+        return components.url
+    }
+
+    // Last proxy-side failure, surfaced in the player's error text so a
+    // phone screenshot shows the real HTTP status instead of a bare
+    // AVFoundation code (diagnostic reports carry no call records).
+    private static let failureLock = NSLock()
+    private static var lastFailure: (text: String, at: Date)?
+
+    static func recordFailure(_ text: String) {
+        failureLock.lock()
+        lastFailure = (text, Date())
+        failureLock.unlock()
+    }
+
+    public static var lastFailureDescription: String? {
+        failureLock.lock()
+        defer { failureLock.unlock() }
+        guard let lastFailure, Date().timeIntervalSince(lastFailure.at) < 180 else { return nil }
+        return lastFailure.text
+    }
 }
 
 final class KSProxyServer: @unchecked Sendable {
@@ -64,16 +102,25 @@ final class KSProxyServer: @unchecked Sendable {
     }
 
     func register(headers: [String: String]) -> String {
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         lock.lock()
+        defer { lock.unlock() }
+        // Every install/retry/reopen registers again. Without dedupe a
+        // long session evicts tokens still embedded in cached master
+        // playlists; their segment fetches then go out headerless and
+        // the CDN answers 403 -> -11850, intermittently, room by room.
+        if let existing = headersByToken.first(where: { $0.value == headers })?.key {
+            tokenOrder.removeAll { $0 == existing }
+            tokenOrder.append(existing)
+            return existing
+        }
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         headersByToken[token] = headers
         tokenOrder.append(token)
         // Tokens embedded in cached playlists must stay valid for the
         // cache TTL; only evict well beyond any live session count.
-        while tokenOrder.count > 32 {
+        while tokenOrder.count > 128 {
             headersByToken[tokenOrder.removeFirst()] = nil
         }
-        lock.unlock()
         return token
     }
 
@@ -225,8 +272,11 @@ final class KSProxyServer: @unchecked Sendable {
     }
 
     /// "/s/<token>/file.m3u8?u=<encoded>[&_HLS_msn=...]" -> (token, URL).
-    /// Extra query items are AVPlayer's LL-HLS blocking-reload parameters;
-    /// forward them to the origin so the fetch blocks server-side.
+    /// AVPlayer's LL-HLS blocking-reload parameters (_HLS_msn/_HLS_part/
+    /// _HLS_skip) are dropped, not forwarded: partial segments are
+    /// stripped from rewritten playlists, so a blocking reload would
+    /// hold the playlist fetch server-side waiting for parts that the
+    /// player will never see, until it gives up with -11850.
     static func parseTarget(_ target: String) -> (String, URL)? {
         guard let components = URLComponents(string: "http://127.0.0.1" + target) else { return nil }
         let pathParts = components.path.split(separator: "/")
@@ -235,7 +285,7 @@ final class KSProxyServer: @unchecked Sendable {
         let items = components.queryItems ?? []
         guard let encoded = items.first(where: { $0.name == "u" })?.value,
               var original = URL(string: encoded) else { return nil }
-        let extra = items.filter { $0.name != "u" }
+        let extra = items.filter { $0.name != "u" && !$0.name.hasPrefix("_HLS_") }
         if !extra.isEmpty, var originalComponents = URLComponents(url: original, resolvingAgainstBaseURL: false) {
             var query = originalComponents.queryItems ?? []
             query.append(contentsOf: extra)
@@ -378,8 +428,10 @@ final class KSResourceCache: @unchecked Sendable {
             }
             let result: Result<Entry, Error>
             if let error {
+                KSLocalProxy.recordFailure("proxy playlist fetch failed: \((error as NSError).domain) \((error as NSError).code)")
                 result = .failure(error)
             } else if status >= 400 {
+                KSLocalProxy.recordFailure("proxy playlist HTTP \(status)")
                 let snippet = data.flatMap { String(data: $0.prefix(80), encoding: .utf8) } ?? ""
                 result = .failure(NSError(domain: NSURLErrorDomain,
                                           code: URLError.resourceUnavailable.rawValue,
@@ -506,11 +558,39 @@ final class KSResourceCache: @unchecked Sendable {
             else { return uri }
             return proxy.absoluteString
         }
+        // Some rooms publish AV1/VP9 video or Opus audio renditions
+        // alongside H.264/HEVC+AAC ones. AVPlayer cannot decode those;
+        // when it picks such a variant the item dies with -11850 while
+        // other rooms (H.264 only) play -- "some work, some don't".
+        // Drop undecodable variants when a decodable one remains.
+        func undecodable(_ tagLine: String) -> Bool {
+            guard let codecs = attribute("CODECS", in: tagLine)?.lowercased() else { return false }
+            return codecs.contains("av01") || codecs.contains("vp09")
+                || codecs.contains("vp9") || codecs.contains("opus")
+        }
+        let rawLines = text.components(separatedBy: "\n")
+        let variantTags = rawLines.filter {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXT-X-STREAM-INF")
+        }
+        let dropUndecodable = variantTags.contains { !undecodable($0) }
+            && variantTags.contains { undecodable($0) }
+        var skipNextURI = false
         let droppedTags = ["#EXT-X-SERVER-CONTROL", "#EXT-X-PART-INF", "#EXT-X-PART:",
                            "#EXT-X-PRELOAD-HINT", "#EXT-X-RENDITION-REPORT"]
         var lines: [String] = []
-        for rawLine in text.components(separatedBy: "\n") {
+        for rawLine in rawLines {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if skipNextURI, !line.isEmpty, !line.hasPrefix("#") {
+                skipNextURI = false
+                continue
+            }
+            if dropUndecodable, line.hasPrefix("#EXT-X-STREAM-INF"), undecodable(line) {
+                skipNextURI = true
+                continue
+            }
+            if dropUndecodable, line.hasPrefix("#EXT-X-I-FRAME-STREAM-INF"), undecodable(line) {
+                continue
+            }
             if line.isEmpty {
                 lines.append(rawLine)
             } else if droppedTags.contains(where: { line.hasPrefix($0) }) {
@@ -542,27 +622,103 @@ final class KSResourceCache: @unchecked Sendable {
     }
 }
 
+/// Shared session for segment streaming. A fresh URLSession per
+/// segment (the previous design) pays a new TLS handshake for every
+/// 2-second segment and cannot reuse CDN connections; at high
+/// bitrates that alone can starve the player into -11850 while low
+/// bitrates survive. One session, delegate callbacks routed by task.
+final class KSStreamSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = KSStreamSession()
+
+    private let lock = NSLock()
+    private var forwarders: [Int: KSStreamForwarder] = [:]
+    private(set) var session: URLSession!
+
+    private override init() {
+        super.init()
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 180
+        config.httpMaximumConnectionsPerHost = 16
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = DispatchQueue(label: "ksplayer.proxy.stream")
+        session = URLSession(configuration: config, delegate: self,
+                             delegateQueue: delegateQueue)
+    }
+
+    func register(_ forwarder: KSStreamForwarder, task: URLSessionDataTask) {
+        lock.lock()
+        forwarders[task.taskIdentifier] = forwarder
+        lock.unlock()
+    }
+
+    func unregister(task: URLSessionTask) {
+        lock.lock()
+        forwarders[task.taskIdentifier] = nil
+        lock.unlock()
+    }
+
+    private func lookupForwarder(for task: URLSessionTask) -> KSStreamForwarder? {
+        lock.lock()
+        defer { lock.unlock() }
+        return forwarders[task.taskIdentifier]
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let forwarder = lookupForwarder(for: dataTask) else {
+            completionHandler(.cancel)
+            return
+        }
+        forwarder.didReceive(response: response, task: dataTask,
+                             completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lookupForwarder(for: dataTask)?.didReceive(data: data, task: dataTask)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: (any Error)?) {
+        let forwarder = lookupForwarder(for: task)
+        unregister(task: task)
+        forwarder?.didComplete(task: task, error: error)
+    }
+}
+
 /// Streaming segment forwarder: bytes go to AVPlayer as they arrive
-/// from the CDN (chunked transfer encoding), instead of after the
-/// whole segment downloads. Range requests are forwarded upstream;
-/// if the CDN ignores Range and answers 200, the requested slice is
-/// cut out of the stream here so EXT-X-MAP BYTERANGE inits still get
-/// a proper 206.
-final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// from the CDN instead of after the whole segment downloads. When
+/// the upstream length is known it is sent as Content-Length (and
+/// the body unframed): AVFoundation's HLS loader is happiest with a
+/// declared length, especially for fMP4 init/BYTERANGE resources;
+/// chunked framing is only the fallback for unknown lengths. Range
+/// requests are forwarded upstream; if the CDN ignores Range and
+/// answers 200, the requested slice is cut out of the stream here so
+/// EXT-X-MAP BYTERANGE inits still get a proper 206.
+final class KSStreamForwarder: @unchecked Sendable {
     private let connection: NWConnection
     private let url: URL
     private let headers: [String: String]
     private let rangeHeader: String?
     private let headOnly: Bool
-    private let queue = DispatchQueue(label: "ksplayer.proxy.stream")
-    private var session: URLSession?
     private var task: URLSessionDataTask?
     private var attempt = 0
     private var sentHeaders = false
+    private var chunked = false
     private var finished = false
     // Range slicing when upstream ignored the Range header.
     private var skipBytes = 0
     private var takeBytes = Int.max
+    // Backpressure: bytes queued into NWConnection but not yet handed
+    // to the kernel. Without it a paused/slow player lets us buffer
+    // whole segments in memory while still downloading at full speed,
+    // competing with the segments the player actually wants.
+    private let stateLock = NSLock()
+    private var pendingBytes = 0
+    private var suspended = false
 
     init(connection: NWConnection, url: URL, headers: [String: String],
          rangeHeader: String?, headOnly: Bool) {
@@ -574,17 +730,27 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func start() {
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 180
-        let delegateQueue = OperationQueue()
-        delegateQueue.maxConcurrentOperationCount = 1
-        delegateQueue.underlyingQueue = queue
-        let session = URLSession(configuration: config, delegate: self,
-                                 delegateQueue: delegateQueue)
-        self.session = session
+        // If AVPlayer abandons this connection (quality switch, retry,
+        // leaving the room), stop downloading the segment it no longer
+        // wants instead of competing for bandwidth with its successor.
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.clientDisconnected()
+            default:
+                break
+            }
+        }
         begin()
+    }
+
+    private func clientDisconnected() {
+        stateLock.lock()
+        let alreadyFinished = finished
+        finished = true
+        stateLock.unlock()
+        guard !alreadyFinished else { return }
+        task?.cancel()
     }
 
     private func begin() {
@@ -597,9 +763,10 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
             request.setValue("*/*", forHTTPHeaderField: "Accept")
         }
         if let rangeHeader { request.setValue(rangeHeader, forHTTPHeaderField: "Range") }
-        let task = session?.dataTask(with: request)
+        let task = KSStreamSession.shared.session.dataTask(with: request)
         self.task = task
-        task?.resume()
+        KSStreamSession.shared.register(self, task: task)
+        task.resume()
     }
 
     private func retryOrFail(status: Int) {
@@ -610,12 +777,15 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
             return
         }
         if status == 403 { KSResourceCache.shared.evictPlaylists() }
+        KSLocalProxy.recordFailure("proxy segment HTTP \(status)")
         fail(status: status)
     }
 
     private func fail(status: Int) {
-        guard !finished else { return }
+        stateLock.lock()
+        guard !finished else { stateLock.unlock(); return }
         finished = true
+        stateLock.unlock()
         let body = Data("resource unavailable [HTTP \(status)]".utf8)
         var head = "HTTP/1.1 502 Bad Gateway\r\n"
         head += "Content-Type: text/plain\r\n"
@@ -625,12 +795,10 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         if !headOnly { out.append(body) }
         connection.send(content: out, completion: .contentProcessed { [weak self] _ in
             self?.connection.cancel()
-            self?.session?.invalidateAndCancel()
         })
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                    didReceive response: URLResponse,
+    func didReceive(response: URLResponse, task dataTask: URLSessionDataTask,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard dataTask === task else { completionHandler(.cancel); return }
         let http = response as? HTTPURLResponse
@@ -650,17 +818,20 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         var contentRange = http?.value(forHTTPHeaderField: "Content-Range")
         skipBytes = 0
         takeBytes = Int.max
+        var declaredLength: Int64 = response.expectedContentLength
         if outStatus == 200, let rangeHeader, response.expectedContentLength > 0 {
             let total = Int(response.expectedContentLength)
             if let range = KSProxyServer.parseRange(rangeHeader, total: total) {
                 if range.lowerBound >= total {
                     completionHandler(.cancel)
+                    KSLocalProxy.recordFailure("proxy segment range beyond end")
                     fail(status: 416)
                     return
                 }
                 let end = min(range.upperBound, total)
                 skipBytes = range.lowerBound
                 takeBytes = end - range.lowerBound
+                declaredLength = Int64(takeBytes)
                 contentRange = "bytes \(range.lowerBound)-\(end - 1)/\(total)"
                 outStatus = 206
             }
@@ -668,20 +839,28 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         let mime = http?.mimeType ?? ""
         var head = "HTTP/1.1 \(outStatus) \(outStatus == 206 ? "Partial Content" : "OK")\r\n"
         head += "Content-Type: \(KSResourceCache.contentType(mime: mime, url: url))\r\n"
-        head += "Transfer-Encoding: chunked\r\n"
+        if declaredLength >= 0 {
+            head += "Content-Length: \(declaredLength)\r\n"
+            chunked = false
+        } else {
+            head += "Transfer-Encoding: chunked\r\n"
+            chunked = true
+        }
         head += "Accept-Ranges: bytes\r\n"
         head += "Cache-Control: no-store\r\n"
         if let contentRange { head += "Content-Range: \(contentRange)\r\n" }
         head += "Connection: close\r\n\r\n"
         sentHeaders = true
-        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
-            if error != nil { self?.task?.cancel() }
-        })
+        sendTracked(Data(head.utf8))
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard dataTask === task, sentHeaders, !finished, !headOnly else { return }
+    func didReceive(data: Data, task dataTask: URLSessionDataTask) {
+        guard dataTask === task, sentHeaders, !headOnly else { return }
+        stateLock.lock()
+        let isFinished = finished
+        stateLock.unlock()
+        guard !isFinished else { return }
         var chunk = data
         if skipBytes > 0 {
             if chunk.count <= skipBytes {
@@ -696,21 +875,22 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         }
         takeBytes -= chunk.count
         guard !chunk.isEmpty else { return }
-        var framed = Data(String(chunk.count, radix: 16).utf8)
-        framed.append(Data("\r\n".utf8))
-        framed.append(chunk)
-        framed.append(Data("\r\n".utf8))
-        connection.send(content: framed, completion: .contentProcessed { [weak self] error in
-            if error != nil { self?.task?.cancel() }
-        })
+        if chunked {
+            var framed = Data(String(chunk.count, radix: 16).utf8)
+            framed.append(Data("\r\n".utf8))
+            framed.append(chunk)
+            framed.append(Data("\r\n".utf8))
+            sendTracked(framed)
+        } else {
+            sendTracked(chunk)
+        }
         if takeBytes <= 0 {
             task?.cancel()
             finishStream()
         }
     }
 
-    func urlSession(_ session: URLSession, task completedTask: URLSessionTask,
-                    didCompleteWithError error: (any Error)?) {
+    func didComplete(task completedTask: URLSessionTask, error: (any Error)?) {
         // A retried attempt's cancelled task must not fail its replacement.
         guard completedTask === task else { return }
         if let error, !sentHeaders, attempt == 0,
@@ -722,19 +902,61 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         if !sentHeaders {
             // No response at all (network error after retry, or our own
             // cancel before headers): answer 502 unless already done.
-            if !finished { fail(status: 0) }
+            if let error, (error as? URLError)?.code != .cancelled {
+                KSLocalProxy.recordFailure(
+                    "proxy segment fetch failed: \((error as NSError).domain) \((error as NSError).code)")
+            }
+            fail(status: 0)
             return
+        }
+        if let error, (error as? URLError)?.code != .cancelled {
+            KSLocalProxy.recordFailure(
+                "proxy segment stream broke: \((error as NSError).domain) \((error as NSError).code)")
         }
         finishStream()
     }
 
-    private func finishStream() {
-        guard !finished else { return }
-        finished = true
-        connection.send(content: Data("0\r\n\r\n".utf8),
-                        completion: .contentProcessed { [weak self] _ in
-            self?.connection.cancel()
-            self?.session?.finishTasksAndInvalidate()
+    /// Send with pending-byte accounting; suspend the upstream task
+    /// when the player is not draining fast enough.
+    private func sendTracked(_ data: Data) {
+        stateLock.lock()
+        pendingBytes += data.count
+        let shouldSuspend = pendingBytes > 6 * 1024 * 1024 && !suspended
+        if shouldSuspend { suspended = true }
+        stateLock.unlock()
+        if shouldSuspend { task?.suspend() }
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.pendingBytes -= data.count
+            let shouldResume = self.suspended && self.pendingBytes < 2 * 1024 * 1024
+            if shouldResume { self.suspended = false }
+            self.stateLock.unlock()
+            if error != nil {
+                self.task?.cancel()
+            } else if shouldResume {
+                self.task?.resume()
+            }
         })
+    }
+
+    private func finishStream() {
+        stateLock.lock()
+        guard !finished else { stateLock.unlock(); return }
+        finished = true
+        stateLock.unlock()
+        if chunked {
+            connection.send(content: Data("0\r\n\r\n".utf8),
+                            completion: .contentProcessed { [weak self] _ in
+                self?.connection.cancel()
+            })
+        } else {
+            // Content-Length already declared; queued sends flush in
+            // order before the cancel takes effect on the wire.
+            connection.send(content: nil, isComplete: true,
+                            completion: .contentProcessed { [weak self] _ in
+                self?.connection.cancel()
+            })
+        }
     }
 }
