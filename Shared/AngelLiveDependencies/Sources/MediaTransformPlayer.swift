@@ -60,7 +60,7 @@ private final class MediaTransformContextHandoff: @unchecked Sendable {
 /// Keeps the host's player identity and view stable while opening transformed input.
 /// Mutable player/UI state belongs to MainActor. Nonisolated callers can obtain
 /// stable references from the ownership record without touching the renderer.
-@MainActor public final class MediaTransformPlayer: NSObject, MediaPlayerProtocol, MediaPlayerDelegate, @unchecked Sendable {
+public final class MediaTransformPlayer: NSObject, @preconcurrency MediaPlayerProtocol, @preconcurrency MediaPlayerDelegate, @unchecked Sendable {
     typealias ContextFactory = @Sendable (URL, KSOptions, LiveMediaTransform, IOInterruptContext) throws -> FormatContext
     private let ioQueue = DispatchQueue(label: "AngelLive.media-transform.open", qos: .userInitiated)
     private let factory: ContextFactory
