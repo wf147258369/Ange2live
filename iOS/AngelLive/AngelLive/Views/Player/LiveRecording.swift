@@ -199,6 +199,20 @@ final class LiveRecorder: ObservableObject {
                                  session: URLSession) async {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMdd-HHmmss"
+        // Douyin lines are FLV: recording them raw gives an .flv file
+        // AVPlayer cannot decode (回放没画面). Prefer the CDN's HLS
+        // sibling of the same stream when it answers with a playlist,
+        // so the recording is muxed fMP4/TS with picture+sound; fall
+        // back to raw FLV (played back via VLC below) otherwise.
+        var url = url
+        let mergedEarly = cleanedHeaders(headers, userAgent: userAgent)
+        if url.pathExtension.lowercased() == "flv",
+           let sibling = KSLocalProxy.hlsSibling(for: url),
+           let data = try? await get(sibling, headers: mergedEarly,
+                                     userAgent: nil, session: session),
+           data.prefix(7) == Data("#EXTM3U".utf8) {
+            url = sibling
+        }
         let lower = url.absoluteString.lowercased()
         let ext = url.pathExtension.lowercased()
         let knownDirect = ["flv", "mp4", "mov", "m4v", "ts"].contains(ext)
@@ -722,6 +736,10 @@ struct LiveRecordingPlayer: View {
     let file: LiveRecordingFile
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer? = nil
+    @State private var vlcPlayer: KSVLCPlayer? = nil
+    private var needsVLC: Bool {
+        ["flv", "ts"].contains(file.url.pathExtension.lowercased())
+    }
 
     var body: some View {
         ZStack {
@@ -740,16 +758,46 @@ struct LiveRecordingPlayer: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                if let player {
+                if needsVLC {
+                    if let vlcPlayer {
+                        VLCRecordingView(player: vlcPlayer)
+                    }
+                } else if let player {
                     VideoPlayer(player: player)
                 }
             }
         }
         .onAppear {
-            let p = AVPlayer(url: file.url)
-            player = p
-            p.play()
+            if needsVLC {
+                // AVPlayer cannot decode FLV/TS recordings (black
+                // picture); VLC can.
+                let options = KSOptions()
+                options.isLive = false
+                options.isAutoPlay = true
+                let p = KSVLCPlayer(url: file.url, options: options, formatContext: nil)
+                vlcPlayer = p
+                p.prepareToPlay()
+                p.play()
+            } else {
+                let p = AVPlayer(url: file.url)
+                player = p
+                p.play()
+            }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            player?.pause()
+            vlcPlayer?.stop()
+            vlcPlayer = nil
+        }
     }
+}
+
+
+private struct VLCRecordingView: UIViewRepresentable {
+    let player: KSVLCPlayer
+    func makeUIView(context: Context) -> UIView {
+        player.view.backgroundColor = .black
+        return player.view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
