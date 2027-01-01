@@ -382,9 +382,12 @@ import AppKit
         audioAlignmentCount += 1
         audio.isMuted = true
         audio.pause()
-        audio.seek(time: target) { [weak self, weak audio] succeeded in Task { @MainActor in
-            guard let self, let audio, self.generation == itemToken,
-                  self.alignmentGeneration == seekToken, self.audio === audio else { return }
+        // Capture only the identity: the existential player is not Sendable, so it
+        // cannot be captured by the @Sendable seek completion.
+        let audioID = ObjectIdentifier(audio)
+        audio.seek(time: target) { [weak self] succeeded in Task { @MainActor in
+            guard let self, let currentAudio = self.audio, self.generation == itemToken,
+                  self.alignmentGeneration == seekToken, ObjectIdentifier(currentAudio) == audioID else { return }
             self.aligning = false
             guard succeeded else { self.stopAudio(reason: .seekFailure); return }
             self.aligned = true
