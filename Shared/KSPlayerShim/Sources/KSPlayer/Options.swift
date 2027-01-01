@@ -15,9 +15,9 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
     public var avOptions: [String: Any] = [:]
     public var isLive: Bool?
     nonisolated(unsafe) public static var isHDRScreen: Bool?
-    public static var canBackgroundPlay: Bool = false
+    nonisolated(unsafe) public static var canBackgroundPlay: Bool = false
     #if canImport(UIKit)
-    public static var supportedInterfaceOrientations: UIInterfaceOrientationMask?
+    nonisolated(unsafe) public static var supportedInterfaceOrientations: UIInterfaceOrientationMask?
     #endif
     public var startPlayTime: Double = 0
     public var startPlayTimePercentage: Double = 0
@@ -36,7 +36,7 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
             } else if playerTypes.count > 1 { playerTypes.remove(at: 1) }
         }
     }
-    public static var playerLayerType: KSPlayerLayer.Type = KSComplexPlayerLayer.self
+    nonisolated(unsafe) public static var playerLayerType: KSPlayerLayer.Type = KSComplexPlayerLayer.self
     nonisolated(unsafe) public static var isSecondOpen: Bool = false
     nonisolated(unsafe) public static var isLoopPlay: Bool = false
     nonisolated(unsafe) public static var isAutoPlay: Bool = true
@@ -56,7 +56,7 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
     public var seekInterruptIO: Bool = false
     public var outputURL: URL?
     public var outputMediaType: AVFoundation.AVMediaType?
-    public static var recordDir: URL?
+    nonisolated(unsafe) public static var recordDir: URL?
     public var formatName: String { "" }
     public var formatContextOptions: [String: Any] = [:]
     public var outputFormatContextOptions: [String: Any] = [:]
@@ -104,12 +104,12 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
     public var subtitleDisable: Bool = false
     public var subtitleStride: Double = 0
     nonisolated(unsafe) public static var defaultFont: URL?
-    public static var enableHDRSubtitle: Bool = false
-    public static var subtitleExposure: Float = 1
+    nonisolated(unsafe) public static var enableHDRSubtitle: Bool = false
+    nonisolated(unsafe) public static var subtitleExposure: Float = 1
     nonisolated(unsafe) public static var isASSUseImageRender: Bool = false
     nonisolated(unsafe) public static var isSRTUseImageRender: Bool = false
     nonisolated(unsafe) public static var isResizeImageSubtitle: Bool = false
-    public static var stripSubtitleStyle: Bool = false
+    nonisolated(unsafe) public static var stripSubtitleStyle: Bool = false
     nonisolated(unsafe) public static var useMACaptionAppearance: Bool = false
     #if canImport(UIKit)
     nonisolated(unsafe) public static var textColor: UIColor = .white
@@ -132,28 +132,28 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
     nonisolated(unsafe) public static var textBold: Bool = false
     nonisolated(unsafe) public static var textItalic: Bool = false
     nonisolated(unsafe) public static var textPosition: TextPosition = .bottom
-    public static var subtitleImageScale: Double = 1
-    public static var subtitleImageOffset: CGSize = .zero
-    public static var subtitleDynamicRange: Image.DynamicRange = .standard
-    public static var isUseNewSubtitleRender: Bool = false
+    nonisolated(unsafe) public static var subtitleImageScale: Double = 1
+    nonisolated(unsafe) public static var subtitleImageOffset: CGSize = .zero
+    nonisolated(unsafe) public static var subtitleDynamicRange: Image.DynamicRange = .standard
+    nonisolated(unsafe) public static var isUseNewSubtitleRender: Bool = false
     public var audioRecognizes: [any AudioRecognize] = []
     public var autoSelectEmbedSubtitle: Bool = true
     public var isSeekImageSubtitle: Bool = false
     open func wantedSubtitle(tracks: [any SubtitleInfo]) -> (any SubtitleInfo)? { tracks.first }
     nonisolated(unsafe) public static var enableSensor: Bool = false
-    public static var isClearVideoWhereReplace: Bool = false
+    nonisolated(unsafe) public static var isClearVideoWhereReplace: Bool = false
     nonisolated(unsafe) public static var yadifMode: Int = 0
     nonisolated(unsafe) public static var deInterlaceAddIdet: Bool = false
     public let yadifMode: UInt8 = 0
     public let deInterlaceAddIdet: Bool = false
     nonisolated(unsafe) public static var canStartPictureInPictureAutomaticallyFromInline: Bool = false
-    public static var preferredFrame: Bool = false
+    nonisolated(unsafe) public static var preferredFrame: Bool = false
     nonisolated(unsafe) public static let displayEnumPlane = PlaneDisplayModel()
     public static let displayEnumVR = VRDisplayModel()
     public static let displayEnumVRBox = VRBoxDisplayModel()
     nonisolated(unsafe) public static var videoSoftDecodeThreadCount: Int = 0
     public var changeDV7ToDV81: Bool = false
-    public static var audioVideoClockSync: Bool = true
+    nonisolated(unsafe) public static var audioVideoClockSync: Bool = true
     public var dynamicRange: DynamicRange = .sdr
     public var colorspace: CGColorSpace?
     public var display: any DisplayEnum = PlaneDisplayModel()
@@ -194,8 +194,8 @@ open class KSOptions: ObservableObject, @unchecked Sendable {
     open func availableDynamicRange() -> DynamicRange? { nil }
     open func updateVideo(refreshRate: Float, isDovi: Bool, formatDescription: CMFormatDescription) {}
     open func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: UInt) -> ClockProcessType { .next }
-    public static var lockAspectRatio: Bool = false
-    public static var hudLog: Bool = false
+    nonisolated(unsafe) public static var lockAspectRatio: Bool = false
+    nonisolated(unsafe) public static var hudLog: Bool = false
     nonisolated(unsafe) public static var logLevel: LogLevel = .info
     nonisolated(unsafe) public static var logger: any LogHandler = OSLog(lable: "KSPlayer")
     public var timeLog: PerformanceProfiler { PerformanceProfiler() }
