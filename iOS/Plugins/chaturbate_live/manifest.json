@@ -1,0 +1,87 @@
+{
+  "apiVersion": 1,
+  "auth": {
+    "required": false,
+    "credentialKinds": [
+      "cookie"
+    ],
+    "supportsStatusCheck": true,
+    "supportsValidation": true
+  },
+  "capabilities": {
+    "categories": {
+      "status": "available"
+    },
+    "danmaku": {
+      "reason": "暂未接入弹幕",
+      "status": "unavailable"
+    },
+    "liveState": {
+      "status": "available"
+    },
+    "playback": {
+      "auth": "enhances",
+      "reason": "登录后播放更稳",
+      "status": "available"
+    },
+    "roomDetail": {
+      "status": "available"
+    },
+    "rooms": {
+      "status": "available"
+    },
+    "search": {
+      "status": "available"
+    },
+    "shareResolve": {
+      "status": "available"
+    }
+  },
+  "changelog": [
+    "1.0.13：修播放一直正在连接，插件不再预拉 master 清单（单次会话被占，播放器二次拉取 403 session_duplicated），原画 master 直交 AVPlayer 自适应",
+    "1.0.3：加登录（可选），宿主网页登录后请求带平台 cookie",
+    "1.0.2：播放加清晰度选择，原画+各档 variant",
+    "1.0.1：播放改官网 chaturbate.com 直提 llhls，headers 带 Referer+Origin，修 mmcdn 403 请登录",
+    "1.0.0：初始版本"
+  ],
+  "displayName": "CB直播",
+  "entry": "index.js",
+  "hostBehavior": {
+    "externalRoomURLTemplate": "https://chaturbate.com/{roomId}/"
+  },
+  "liveTypes": [
+    "custom_chaturbate_live"
+  ],
+  "platformDescription": "Chaturbate 直播，分类浏览、搜索与 HLS 播放",
+  "pluginId": "chaturbate_live",
+  "preloadScripts": [],
+  "shareResolve": {
+    "hosts": [
+      "chaturbate.com",
+      "www.chaturbate.com",
+      "chaturbateme.com",
+      "www.chaturbateme.com"
+    ],
+    "keywords": [
+      "chaturbate",
+      "chaturbateme"
+    ]
+  },
+  "version": "1.0.13",
+  "loginFlow": {
+    "kind": "webview",
+    "loginURL": "https://chaturbate.com/auth/login/",
+    "cookieDomains": [
+      ".chaturbate.com"
+    ],
+    "authSignalCookies": [
+      "sessionid"
+    ],
+    "successCookieNames": [
+      "sessionid"
+    ],
+    "successURLKeyword": "chaturbate.com",
+    "requiredCookieHint": "网页登录",
+    "websiteHost": "www.chaturbate.com"
+  }
+}
