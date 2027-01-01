@@ -234,10 +234,11 @@ final class KSProxyServer: @unchecked Sendable {
                 rangeHeader = String(line.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces)
             }
         }
-        guard let (token, original) = Self.parseTarget(target) else {
+        guard let (token, parsed) = Self.parseTarget(target) else {
             respond(connection, status: 404, contentType: "text/plain", body: Data("not found".utf8))
             return
         }
+        let original = Self.forcingDecodableCodec(parsed)
         lock.lock()
         let headers = headersByToken[token] ?? [:]
         lock.unlock()
@@ -293,6 +294,28 @@ final class KSProxyServer: @unchecked Sendable {
             if let rebuilt = originalComponents.url { original = rebuilt }
         }
         return (token, original)
+    }
+
+    /// Some CDNs let the client pick the codec via a query parameter
+    /// (preferredVideoCodec=av1). AVFoundation HLS cannot decode AV1/
+    /// VP9 renditions on this OS -- the item dies with -11850 or
+    /// stutters -- while the same stream is published in H.264.
+    /// Force the decodable codec on every proxied fetch.
+    static func forcingDecodableCodec(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              var items = components.queryItems else { return url }
+        var changed = false
+        for index in items.indices {
+            let name = items[index].name.lowercased()
+            guard name.contains("codec"), let value = items[index].value?.lowercased(),
+                  value.contains("av1") || value.contains("vp9") || value.contains("vp09")
+            else { continue }
+            items[index].value = "h264"
+            changed = true
+        }
+        guard changed else { return url }
+        components.queryItems = items
+        return components.url ?? url
     }
 
     /// Segment/init/key URLs stream; anything playlist-shaped (or
