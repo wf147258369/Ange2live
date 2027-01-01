@@ -82,7 +82,7 @@ public final class LiveKSPlayerCallbacks: @preconcurrency MediaPlayerDelegate {
         if sameType {
             // For the same URL and type, set(url:) alone replays the old sender.
             // The layer's player setter transfers volume/rate and replaces its mounted view.
-            let next = preferredType.init(url: url, options: options)
+            let next = preferredType.init(url: url, options: options, formatContext: nil)
             next.isMuted = muted
             layer.player = next
         }
