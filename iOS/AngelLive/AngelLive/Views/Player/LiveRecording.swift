@@ -477,6 +477,7 @@ struct LiveRecordingBadge: View {
                 if recorder.isRecording {
                     capsule
                         .position(clampedCentre(in: size))
+                        .onTapGesture { recorder.stop() }
                         .gesture(
                             DragGesture(minimumDistance: 6)
                                 .onChanged { dragOffset = $0.translation }
@@ -510,23 +511,12 @@ struct LiveRecordingBadge: View {
         HStack(spacing: 6) {
             Circle().fill(.red).frame(width: 8, height: 8)
                 .opacity(blink ? 0.25 : 1)
-            Text(recorder.statusText)
+            Text("录制中 \(recorder.statusText)")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .monospacedDigit()
-            Button {
-                recorder.stop()
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Color.red.opacity(0.85), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("停止录像")
         }
-        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 4)
+        .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Color.black.opacity(0.55), in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
