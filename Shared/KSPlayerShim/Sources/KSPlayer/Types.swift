@@ -68,7 +68,7 @@ public enum MediaLoadState: Int, Sendable {
 
 public enum KSPlayerState: CustomStringConvertible, Sendable, Equatable, Hashable {
     case initialized, preparing, readyToPlay, buffering, bufferFinished, paused, playedToTheEnd, error
-    public var description: String { String(describing: self) }
+    public var description: String { String(describing: type(of: self)) }
     public var isPlaying: Bool { self == .bufferFinished || self == .readyToPlay }
 }
 
@@ -106,7 +106,7 @@ public struct KSPlayerError: LocalizedError, CustomNSError, CustomStringConverti
 
 public enum LogLevel: Int32, CustomStringConvertible, Sendable {
     case panic = -8, fatal, error, warning, info, debug, verbose
-    public var description: String { String(describing: self) }
+    public var description: String { String(describing: type(of: self)) }
 }
 public protocol LogHandler: Sendable {
     func log(level: LogLevel, message: any CustomStringConvertible, file: String, function: String, line: UInt)
@@ -133,7 +133,7 @@ public enum ClockProcessType { case next, remain, drop, flush }
 
 public enum DynamicRange: Int32, CustomStringConvertible, Sendable {
     case sdr = 0, hdr10, hdr10Plus, dolbyVision, hlg
-    public var description: String { String(describing: self) }
+    public var description: String { String(describing: type(of: self)) }
     public var isHDR: Bool { self != .sdr }
     public static var availableHDRModes: [DynamicRange] { [.sdr] }
 }
@@ -248,7 +248,7 @@ public final class Packet {
 public protocol ReEncodeTranscodeProtocol: AnyObject {}
 public enum FFmpegFieldOrder: UInt8, Sendable, CustomStringConvertible {
     case unknown, progressive, tt, bb, tb, bt
-    public var description: String { String(describing: self) }
+    public var description: String { String(describing: type(of: self)) }
 }
 public struct DOVIDecoderConfigurationRecord: Sendable {
     public let dv_version_major: UInt8
