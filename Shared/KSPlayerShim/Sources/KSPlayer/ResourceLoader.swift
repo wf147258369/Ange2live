@@ -19,11 +19,11 @@ import Network
 /// playlists are cached across engines because some are single-use
 /// (a second fetch fails "403 session_duplicated") and a host reopen
 /// recreates the engine.
-enum KSLocalProxy {
+public enum KSLocalProxy {
     /// Only live/HLS-looking HTTP URLs go through the proxy; VOD files
     /// and FLV keep the direct AVPlayer path (full-download proxying a
     /// movie would be wrong, and AVPlayer cannot decode FLV either way).
-    static func shouldProxy(url: URL, isLive: Bool?) -> Bool {
+    public static func shouldProxy(url: URL, isLive: Bool?) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
         }
@@ -33,11 +33,11 @@ enum KSLocalProxy {
         return isLive == true && !lower.contains(".mp4")
     }
 
-    static func register(headers: [String: String]) -> String {
+    public static func register(headers: [String: String]) -> String {
         KSProxyServer.shared.register(headers: headers)
     }
 
-    static func proxyURL(token: String, for url: URL) -> URL? {
+    public static func proxyURL(token: String, for url: URL) -> URL? {
         KSProxyServer.shared.proxyURL(token: token, for: url)
     }
 }
@@ -194,6 +194,20 @@ final class KSProxyServer: @unchecked Sendable {
         lock.lock()
         let headers = headersByToken[token] ?? [:]
         lock.unlock()
+        // Segments stream through as bytes arrive. Buffering a whole
+        // segment before answering (the old path) adds a full download
+        // of store-and-forward delay per segment: invisible at low
+        // bitrates, fatal at high ones where one segment takes longer
+        // to fetch than the player's forward buffer holds (phone:
+        // low quality plays, high quality does not, run #111).
+        // Playlists stay buffered -- they need URI rewriting and the
+        // master cache.
+        if Self.isSegmentLike(original) {
+            KSStreamForwarder(connection: connection, url: original,
+                              headers: headers, rangeHeader: rangeHeader,
+                              headOnly: method == "HEAD").start()
+            return
+        }
         let currentPort = port
         KSResourceCache.shared.fetch(url: original, token: token, port: currentPort,
                                      headers: headers, session: session) { [weak self] result in
@@ -229,6 +243,22 @@ final class KSProxyServer: @unchecked Sendable {
             if let rebuilt = originalComponents.url { original = rebuilt }
         }
         return (token, original)
+    }
+
+    /// Segment/init/key URLs stream; anything playlist-shaped (or
+    /// unknown) takes the buffered rewrite+cache path. Restream-style
+    /// segment URLs hide the real name in a query value
+    /// ("?url=...segment.mp4?..."), so match substrings, not just the
+    /// path extension -- but a ".m3u8" anywhere wins, that is a
+    /// playlist even when wrapped the same way.
+    static func isSegmentLike(_ url: URL) -> Bool {
+        let lower = url.absoluteString.lowercased()
+        if lower.contains(".m3u8") { return false }
+        for ext in [".ts", ".m4s", ".cmfv", ".cmfa", ".mp4", ".m4v",
+                    ".aac", ".mp3", ".key", ".vtt"] where lower.contains(ext) {
+            return true
+        }
+        return false
     }
 
     private func respond(_ connection: NWConnection, status: Int, contentType: String,
@@ -284,10 +314,12 @@ final class KSProxyServer: @unchecked Sendable {
 }
 
 /// Shared response cache + in-flight dedupe across engines. Master
-/// playlists are cached so a host reopen (new engine, same URL) does not
-/// refetch a single-use master; media playlists are never cached (live
-/// reloads must stay fresh). Segments are cached briefly so range
-/// re-requests and retries do not refetch.
+/// playlists are cached (1h) so a host reopen (new engine, same URL)
+/// or a recording started long after entering the room does not
+/// refetch a single-use master -- the cached copy is the only one;
+/// a 403 evicts it. Media playlists are never cached (live reloads
+/// must stay fresh). Buffered segments are cached briefly so range
+/// re-requests and retries do not refetch; streamed segments are not.
 final class KSResourceCache: @unchecked Sendable {
     static let shared = KSResourceCache()
 
@@ -382,7 +414,7 @@ final class KSResourceCache: @unchecked Sendable {
         for callback in callbacks { callback(result) }
     }
 
-    private func evictPlaylists() {
+    func evictPlaylists() {
         lock.lock()
         for (key, entry) in entries where entry.contentType.contains("mpegurl") {
             totalBytes -= entry.data.count
@@ -409,7 +441,7 @@ final class KSResourceCache: @unchecked Sendable {
             return Entry(data: Data(rewritten.utf8),
                          contentType: "application/vnd.apple.mpegurl",
                          storedAt: Date(),
-                         ttl: isMaster ? 120 : 0)
+                         ttl: isMaster ? 3600 : 0)
         }
         return Entry(data: data,
                      contentType: contentType(mime: mime, url: url),
@@ -418,7 +450,17 @@ final class KSResourceCache: @unchecked Sendable {
 
     /// CDNs often serve segments as application/octet-stream; AVPlayer
     /// keys off Content-Type, so derive it from the extension first.
-    private static func contentType(mime: String, url: URL) -> String {
+    static func contentType(mime: String, url: URL) -> String {
+        // Restream-wrapped segments ("?url=...segment.mp4?...") have no
+        // path extension; the wrapped name decides.
+        let lower = url.absoluteString.lowercased()
+        if url.pathExtension.isEmpty {
+            if lower.contains(".mp4") || lower.contains(".m4v") { return "video/mp4" }
+            if lower.contains(".m4s") || lower.contains(".cmfv") || lower.contains(".cmfa") {
+                return "video/iso.segment"
+            }
+            if lower.contains(".ts") { return "video/mp2t" }
+        }
         switch url.pathExtension.lowercased() {
         case "ts": return "video/mp2t"
         case "m4s", "cmfv", "cmfa": return "video/iso.segment"
@@ -497,5 +539,198 @@ final class KSResourceCache: @unchecked Sendable {
               let end = line.range(of: "\"", range: start.upperBound..<line.endIndex)
         else { return nil }
         return String(line[start.upperBound..<end.lowerBound])
+    }
+}
+
+/// Streaming segment forwarder: bytes go to AVPlayer as they arrive
+/// from the CDN (chunked transfer encoding), instead of after the
+/// whole segment downloads. Range requests are forwarded upstream;
+/// if the CDN ignores Range and answers 200, the requested slice is
+/// cut out of the stream here so EXT-X-MAP BYTERANGE inits still get
+/// a proper 206.
+final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let connection: NWConnection
+    private let url: URL
+    private let headers: [String: String]
+    private let rangeHeader: String?
+    private let headOnly: Bool
+    private let queue = DispatchQueue(label: "ksplayer.proxy.stream")
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var attempt = 0
+    private var sentHeaders = false
+    private var finished = false
+    // Range slicing when upstream ignored the Range header.
+    private var skipBytes = 0
+    private var takeBytes = Int.max
+
+    init(connection: NWConnection, url: URL, headers: [String: String],
+         rangeHeader: String?, headOnly: Bool) {
+        self.connection = connection
+        self.url = url
+        self.headers = headers
+        self.rangeHeader = rangeHeader
+        self.headOnly = headOnly
+    }
+
+    func start() {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 180
+        let session = URLSession(configuration: config, delegate: self,
+                                 delegateQueue: OperationQueue())
+        session.delegateQueue.maxConcurrentOperationCount = 1
+        session.delegateQueue.underlyingQueue = queue
+        self.session = session
+        begin()
+    }
+
+    private func begin() {
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 30
+        request.httpMethod = headOnly ? "HEAD" : "GET"
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        if request.value(forHTTPHeaderField: "Accept") == nil {
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+        }
+        if let rangeHeader { request.setValue(rangeHeader, forHTTPHeaderField: "Range") }
+        let task = session?.dataTask(with: request)
+        self.task = task
+        task?.resume()
+    }
+
+    private func retryOrFail(status: Int) {
+        if attempt == 0, !sentHeaders {
+            attempt += 1
+            task?.cancel()
+            begin()
+            return
+        }
+        if status == 403 { KSResourceCache.shared.evictPlaylists() }
+        fail(status: status)
+    }
+
+    private func fail(status: Int) {
+        guard !finished else { return }
+        finished = true
+        let body = Data("resource unavailable [HTTP \(status)]".utf8)
+        var head = "HTTP/1.1 502 Bad Gateway\r\n"
+        head += "Content-Type: text/plain\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        if !headOnly { out.append(body) }
+        connection.send(content: out, completion: .contentProcessed { [weak self] _ in
+            self?.connection.cancel()
+            self?.session?.invalidateAndCancel()
+        })
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if status >= 500, attempt == 0, !sentHeaders {
+            completionHandler(.cancel)
+            attempt += 1
+            begin()
+            return
+        }
+        if status >= 400 {
+            completionHandler(.cancel)
+            retryOrFail(status: status)
+            return
+        }
+        var outStatus = status == 206 ? 206 : 200
+        var contentRange = http?.value(forHTTPHeaderField: "Content-Range")
+        skipBytes = 0
+        takeBytes = Int.max
+        if outStatus == 200, let rangeHeader, response.expectedContentLength > 0 {
+            let total = Int(response.expectedContentLength)
+            if let range = KSProxyServer.parseRange(rangeHeader, total: total) {
+                if range.lowerBound >= total {
+                    completionHandler(.cancel)
+                    fail(status: 416)
+                    return
+                }
+                let end = min(range.upperBound, total)
+                skipBytes = range.lowerBound
+                takeBytes = end - range.lowerBound
+                contentRange = "bytes \(range.lowerBound)-\(end - 1)/\(total)"
+                outStatus = 206
+            }
+        }
+        let mime = http?.mimeType ?? ""
+        var head = "HTTP/1.1 \(outStatus) \(outStatus == 206 ? "Partial Content" : "OK")\r\n"
+        head += "Content-Type: \(KSResourceCache.contentType(mime: mime, url: url))\r\n"
+        head += "Transfer-Encoding: chunked\r\n"
+        head += "Accept-Ranges: bytes\r\n"
+        head += "Cache-Control: no-store\r\n"
+        if let contentRange { head += "Content-Range: \(contentRange)\r\n" }
+        head += "Connection: close\r\n\r\n"
+        sentHeaders = true
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.task?.cancel() }
+        })
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard sentHeaders, !finished, !headOnly else { return }
+        var chunk = data
+        if skipBytes > 0 {
+            if chunk.count <= skipBytes {
+                skipBytes -= chunk.count
+                return
+            }
+            chunk = chunk.subdata(in: skipBytes..<chunk.count)
+            skipBytes = 0
+        }
+        if chunk.count > takeBytes {
+            chunk = chunk.subdata(in: 0..<takeBytes)
+        }
+        takeBytes -= chunk.count
+        guard !chunk.isEmpty else { return }
+        var framed = Data(String(chunk.count, radix: 16).utf8)
+        framed.append(Data("\r\n".utf8))
+        framed.append(chunk)
+        framed.append(Data("\r\n".utf8))
+        connection.send(content: framed, completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.task?.cancel() }
+        })
+        if takeBytes <= 0 {
+            task?.cancel()
+            finishStream()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: (any Error)?) {
+        if let error, !sentHeaders, attempt == 0,
+           (error as? URLError)?.code != .cancelled {
+            attempt += 1
+            begin()
+            return
+        }
+        if !sentHeaders {
+            // No response at all (network error after retry, or our own
+            // cancel before headers): answer 502 unless already done.
+            if !finished { fail(status: 0) }
+            return
+        }
+        finishStream()
+    }
+
+    private func finishStream() {
+        guard !finished else { return }
+        finished = true
+        connection.send(content: Data("0\r\n\r\n".utf8),
+                        completion: .contentProcessed { [weak self] _ in
+            self?.connection.cancel()
+            self?.session?.finishTasksAndInvalidate()
+        })
     }
 }

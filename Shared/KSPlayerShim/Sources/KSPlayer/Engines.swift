@@ -148,7 +148,15 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         // background/foreground cycles otherwise cancel the load and the
         // item fails with "Operation Stopped").
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-        item.preferredForwardBufferDuration = options.preferredForwardBufferDuration
+        // Live through the loopback proxy: the upstream default 3s
+        // forward buffer is less than two segments, so any fetch
+        // slower than realtime drains it and high-bitrate renditions
+        // stall/fail while low ones play (run #111). Give live items
+        // a real cushion; playlists here only carry ~3 segments, so
+        // this is a target AVPlayer fills as segments publish.
+        item.preferredForwardBufferDuration = options.isLive == false
+            ? options.preferredForwardBufferDuration
+            : max(options.preferredForwardBufferDuration, 12)
         return item
     }
     private var currentURL: URL? {
@@ -393,9 +401,20 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public func startRecord(url: URL) {}
     public func stopRecord() {}
     public func configPIP() {
+        guard player.currentItem != nil else { return }
+        #if os(iOS)
+        // PiP needs an active playback audio session.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
         // KSPictureInPictureController is @MainActor; callers are on main.
         let layer = avView.playerLayer
-        pipController = MainActor.assumeIsolated { KSPictureInPictureController(playerLayer: layer) }
+        let autoStart = options.canStartPictureInPictureAutomaticallyFromInline
+        pipController = MainActor.assumeIsolated {
+            let controller = KSPictureInPictureController(playerLayer: layer)
+            controller?.canStartPictureInPictureAutomaticallyFromInline = autoStart
+            return controller
+        }
     }
 }
 

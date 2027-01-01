@@ -262,7 +262,11 @@ extension KSPlayerLayerDelegate {
         urls = [url]
     }
     @MainActor public func pipStart() {
+        // Starting PiP before the item is ready (or with no item)
+        // crashes/fails on device; only start from a ready player.
+        guard player.isReadyToPlay else { return }
         player.configPIP()
+        (player.pipController as? AVPictureInPictureController)?.delegate = self
         player.pipController?.start(layer: self)
     }
     public func set(urls: [URL]) {

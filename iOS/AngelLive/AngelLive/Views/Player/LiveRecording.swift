@@ -4,12 +4,18 @@
 //
 //  直播录像：下载当前播放流（HLS 分片 / 直链）保存到本地，可回放、分享、存相册。
 //
+//  HLS 录像走播放器同一个 loopback 代理：CB 的 master 单次有效，
+//  录像自己再拉必 403（假录制、永远 0 字节）；代理里有 master
+//  缓存，variant/分片也带插件请求头。ST 原画地址没有 .m3u8
+//  后缀，必须按内容探测，不能只看后缀（否则录到播放列表文本）。
+//
 
 import SwiftUI
 import Combine
 import AVKit
 import Photos
 import UIKit
+import KSPlayer
 
 struct LiveRecordingFile: Identifiable, Hashable {
     var id: String { url.path }
@@ -33,13 +39,16 @@ final class LiveRecorder: ObservableObject {
     private var started: Date? = nil
     private var timer: Timer? = nil
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    // Bumped on every start/stop so a retired run can never clear or
+    // message over its replacement.
+    private var generation = 0
 
     var isRecording: Bool { recordingName != nil }
     var statusText: String {
         String(format: "%02d:%02d · %.1fMB", seconds / 60, seconds % 60, Double(bytes) / 1_048_576)
     }
 
-    static var directory: URL {
+    nonisolated static var directory: URL {
         let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Recordings", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -48,6 +57,8 @@ final class LiveRecorder: ObservableObject {
 
     func start(name: String, url: URL, headers: [String: String]?, userAgent: String?) {
         stop(showMessage: false)
+        generation += 1
+        let gen = generation
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>"))
             .joined(separator: "-")
         recordingName = safe.isEmpty ? "直播" : safe
@@ -67,13 +78,17 @@ final class LiveRecorder: ObservableObject {
             self?.stop()
         }
         let recordName = recordingName ?? "直播"
-        task = Task { [weak self] in
-            await self?.run(name: recordName, url: url, headers: headers ?? [:], userAgent: userAgent)
+        // Recording downloads run off the main actor: segment fetches
+        // and per-byte direct-stream reads on main froze the UI.
+        task = Task.detached(priority: .utility) { [weak self] in
+            await self?.run(name: recordName, generation: gen, url: url,
+                            headers: headers ?? [:], userAgent: userAgent)
         }
         lastMessage = "开始录像"
     }
 
     func stop(showMessage: Bool = true) {
+        generation += 1
         if bgTask != .invalid {
             UIApplication.shared.endBackgroundTask(bgTask)
             bgTask = .invalid
@@ -89,17 +104,42 @@ final class LiveRecorder: ObservableObject {
         started = nil
     }
 
-    private func request(_ url: URL, headers: [String: String], userAgent: String?) -> URLRequest {
+    private func addBytes(_ count: Int64, generation gen: Int) {
+        guard gen == generation else { return }
+        bytes += count
+    }
+
+    /// run() ended on its own (stream ended / repeated failures):
+    /// clear the badge and say why instead of fake-recording forever.
+    private func finish(generation gen: Int, message: String) {
+        guard gen == generation, recordingName != nil else { return }
+        if bgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTask)
+            bgTask = .invalid
+        }
+        task = nil
+        timer?.invalidate()
+        timer = nil
+        recordingName = nil
+        started = nil
+        lastMessage = message
+    }
+
+    private nonisolated func request(_ url: URL, headers: [String: String],
+                                     userAgent: String?, range: String? = nil) -> URLRequest {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if let userAgent, req.value(forHTTPHeaderField: "User-Agent") == nil {
             req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
+        if let range { req.setValue(range, forHTTPHeaderField: "Range") }
         return req
     }
 
-    private func get(_ url: URL, headers: [String: String], userAgent: String?) async throws -> Data {
-        let (data, resp) = try await URLSession.shared.data(for: request(url, headers: headers, userAgent: userAgent))
+    private nonisolated func get(_ url: URL, headers: [String: String],
+                                 userAgent: String?, range: String? = nil) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(
+            for: request(url, headers: headers, userAgent: userAgent, range: range))
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             throw NSError(domain: "LiveRecorder", code: http.statusCode,
                           userInfo: [NSLocalizedDescriptionKey: "站点返回 \(http.statusCode)"])
@@ -107,119 +147,316 @@ final class LiveRecorder: ObservableObject {
         return data
     }
 
-    private func run(name: String, url: URL, headers: [String: String], userAgent: String?) async {
+    /// Plugin headers cleaned the same way the player cleans them
+    /// before registering with the proxy.
+    private nonisolated func cleanedHeaders(_ headers: [String: String],
+                                            userAgent: String?) -> [String: String] {
+        var out: [String: String] = [:]
+        for (key, value) in headers {
+            let lower = key.lowercased()
+            if lower.hasPrefix("sec-fetch-") || lower == "host"
+                || lower == "content-length" || lower == "connection" { continue }
+            if out.keys.contains(where: { $0.lowercased() == lower }) { continue }
+            out[key] = value
+        }
+        if let userAgent {
+            out = out.filter { $0.key.lowercased() != "user-agent" }
+            out["User-Agent"] = userAgent
+        }
+        return out
+    }
+
+    private nonisolated func run(name: String, generation gen: Int, url: URL,
+                                 headers: [String: String], userAgent: String?) async {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMdd-HHmmss"
-        let isHLS = url.absoluteString.lowercased().contains(".m3u8")
-        let ext = isHLS ? "mp4" : (url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
-        let file = Self.directory.appendingPathComponent("\(name)-\(fmt.string(from: Date())).\(ext)")
+        let lower = url.absoluteString.lowercased()
+        let ext = url.pathExtension.lowercased()
+        let knownDirect = ["flv", "mp4", "mov", "m4v", "ts"].contains(ext)
+        let fileExt = knownDirect && ext != "ts" ? ext : "mp4"
+        let file = Self.directory.appendingPathComponent("\(name)-\(fmt.string(from: Date())).\(fileExt)")
         FileManager.default.createFile(atPath: file.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: file) else { stop(); return }
-        defer { try? handle.close() }
-
-        if !isHLS {
-            // flv / mp4 直链：边下边写
-            do {
-                let (stream, resp) = try await URLSession.shared.bytes(for: request(url, headers: headers, userAgent: userAgent))
-                if let http = resp as? HTTPURLResponse, http.statusCode >= 400 { throw URLError(.badServerResponse) }
-                var buffer = Data()
-                for try await byte in stream {
-                    if Task.isCancelled { break }
-                    buffer.append(byte)
-                    if buffer.count >= 262_144 {
-                        try? handle.write(contentsOf: buffer)
-                        bytes += Int64(buffer.count)
-                        buffer = Data()
-                    }
-                }
-                if !buffer.isEmpty {
-                    try? handle.write(contentsOf: buffer)
-                    bytes += Int64(buffer.count)
-                }
-            } catch {}
-            if bytes == 0 { try? FileManager.default.removeItem(at: file) }
+        guard let handle = try? FileHandle(forWritingTo: file) else {
+            await finish(generation: gen, message: "录像失败，文件建不了")
             return
         }
-
-        // HLS：master 先选最高码率子列表，再轮询分片
-        var playlistURL = url
-        if let data = try? await get(url, headers: headers, userAgent: userAgent),
-           let text = String(data: data, encoding: .utf8), text.contains("#EXT-X-STREAM-INF") {
-            var variants: [(Int, URL)] = []
-            var bw = 0
-            for line in text.split(separator: "\n") {
-                let l = String(line).trimmingCharacters(in: .whitespaces)
-                if l.hasPrefix("#EXT-X-STREAM-INF") {
-                    if let r = l.range(of: "BANDWIDTH=") {
-                        bw = Int(l[r.upperBound...].prefix { $0.isNumber }) ?? 0
-                    }
-                } else if !l.isEmpty, !l.hasPrefix("#"),
-                          let u = URL(string: l, relativeTo: url)?.absoluteURL {
-                    variants.append((bw, u))
-                }
-            }
-            if let best = variants.max(by: { $0.0 < $1.0 }) { playlistURL = best.1 }
+        var written: Int64 = 0
+        func write(_ data: Data) async {
+            guard !data.isEmpty else { return }
+            try? handle.write(contentsOf: data)
+            written += Int64(data.count)
+            await addBytes(Int64(data.count), generation: gen)
         }
 
-        var done = Set<String>()
-        while !Task.isCancelled {
+        // HLS through the player's loopback proxy (cached single-use
+        // master + plugin headers on every segment). Direct files
+        // keep the plain path.
+        let merged = cleanedHeaders(headers, userAgent: userAgent)
+        func proxiedURL() -> URL? {
+            guard KSLocalProxy.shouldProxy(url: url, isLive: true) else { return nil }
+            return KSLocalProxy.proxyURL(
+                token: KSLocalProxy.register(headers: merged), for: url)
+        }
+
+        if knownDirect {
+            await directStream(url: url, headers: merged, write: write)
+        } else if lower.contains(".m3u8") {
+            if let proxied = proxiedURL() {
+                await hlsLoop(playlistURL: proxied, initialText: nil,
+                              headers: [:], generation: gen, write: write,
+                              written: { written })
+            } else {
+                await hlsLoop(playlistURL: url, initialText: nil,
+                              headers: merged, generation: gen, write: write,
+                              written: { written })
+            }
+        } else {
+            // No extension: ST 原画 master looks like this, but so do
+            // some direct streams. Probe the origin directly (the
+            // proxy buffers unknown URLs whole, which would stall an
+            // endless direct stream); playlists then switch to the
+            // proxy, direct streams keep flowing from the probe.
             do {
-                let data = try await get(playlistURL, headers: headers, userAgent: userAgent)
-                guard let text = String(data: data, encoding: .utf8) else { break }
-                var urls: [URL] = []
+                let (stream, resp) = try await URLSession.shared.bytes(
+                    for: request(url, headers: merged, userAgent: nil))
+                if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+                    throw NSError(domain: "LiveRecorder", code: http.statusCode, userInfo: nil)
+                }
+                var iterator = stream.makeAsyncIterator()
+                var prefix = Data()
+                while prefix.count < 65_536, let byte = try await iterator.next() {
+                    prefix.append(byte)
+                    if prefix.count == 7, prefix != Data("#EXTM3U".utf8) { break }
+                }
+                if prefix.starts(with: Data("#EXTM3U".utf8)) {
+                    var data = prefix
+                    while data.count < 4_194_304, let byte = try await iterator.next() {
+                        data.append(byte)
+                    }
+                    if let proxied = proxiedURL() {
+                        await hlsLoop(playlistURL: proxied, initialText: nil,
+                                      headers: [:], generation: gen, write: write,
+                                      written: { written })
+                    } else {
+                        await hlsLoop(playlistURL: url,
+                                      initialText: String(data: data, encoding: .utf8),
+                                      headers: merged, generation: gen, write: write,
+                                      written: { written })
+                    }
+                } else {
+                    var buffer = prefix
+                    while let byte = try await iterator.next() {
+                        if Task.isCancelled { break }
+                        buffer.append(byte)
+                        if buffer.count >= 262_144 {
+                            await write(buffer)
+                            buffer = Data()
+                        }
+                    }
+                    await write(buffer)
+                }
+            } catch {
+                if !Task.isCancelled {
+                    await finish(generation: gen, message: "录像失败，流被拦了")
+                }
+            }
+        }
+        if !Task.isCancelled {
+            await finish(generation: gen,
+                         message: written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
+        }
+        try? handle.close()
+        if written == 0 { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private nonisolated func directStream(
+        url: URL, headers: [String: String],
+        write: (Data) async -> Void
+    ) async {
+        do {
+            let (stream, resp) = try await URLSession.shared.bytes(
+                for: request(url, headers: headers, userAgent: nil))
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+                throw URLError(.badServerResponse)
+            }
+            var iter = stream.makeAsyncIterator()
+            var buffer = Data()
+            while let byte = try await iter.next() {
+                if Task.isCancelled { break }
+                buffer.append(byte)
+                if buffer.count >= 262_144 {
+                    await write(buffer)
+                    buffer = Data()
+                }
+            }
+            await write(buffer)
+        } catch {}
+    }
+
+    private nonisolated func hlsLoop(
+        playlistURL startURL: URL, initialText: String?,
+        headers: [String: String], generation gen: Int,
+        write: (Data) async -> Void, written: () -> Int64
+    ) async {
+        var playlistURL = startURL
+        var pendingText = initialText
+        var doneSet = Set<String>()
+        var doneOrder: [String] = []
+        var failures = 0
+        while !Task.isCancelled {
+            let text: String
+            if let pending = pendingText {
+                text = pending
+                pendingText = nil
+            } else {
+                do {
+                    let data = try await get(playlistURL, headers: headers, userAgent: nil)
+                    guard let decoded = String(data: data, encoding: .utf8),
+                          decoded.contains("#EXTM3U") else {
+                        throw URLError(.badServerResponse)
+                    }
+                    text = decoded
+                } catch {
+                    if Task.isCancelled { return }
+                    failures += 1
+                    if failures >= 6 {
+                        await finish(generation: gen,
+                                     message: written() > 0 ? "录好了，在底部「录像」"
+                                                            : "录像失败，流被拦了")
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+            }
+
+            if text.contains("#EXT-X-STREAM-INF") {
+                // Master: pick the highest-bandwidth variant. Separate
+                // audio renditions (CB) are not muxed in; the recording
+                // is video-only there, same as before.
+                var variants: [(Int, URL)] = []
+                var bw = 0
                 for line in text.split(separator: "\n") {
                     let l = String(line).trimmingCharacters(in: .whitespaces)
-                    if l.hasPrefix("#EXT-X-MAP"), let r = l.range(of: "URI=\""),
-                       let end = l[r.upperBound...].firstIndex(of: "\""),
-                       let u = URL(string: String(l[r.upperBound..<end]), relativeTo: playlistURL)?.absoluteURL {
-                        urls.append(u)
+                    if l.hasPrefix("#EXT-X-STREAM-INF") {
+                        if let r = l.range(of: "BANDWIDTH=") {
+                            bw = Int(l[r.upperBound...].prefix { $0.isNumber }) ?? 0
+                        }
                     } else if !l.isEmpty, !l.hasPrefix("#"),
                               let u = URL(string: l, relativeTo: playlistURL)?.absoluteURL {
-                        urls.append(u)
+                        variants.append((bw, u))
                     }
                 }
-                for u in urls where !done.contains(u.absoluteString) {
-                    if Task.isCancelled { break }
-                    done.insert(u.absoluteString)
-                    if let seg = try? await get(u, headers: headers, userAgent: userAgent) {
-                        try? handle.write(contentsOf: seg)
-                        bytes += Int64(seg.count)
+                guard let best = variants.max(by: { $0.0 < $1.0 }) else {
+                    failures += 1
+                    if failures >= 6 {
+                        await finish(generation: gen, message: "录像失败，流被拦了")
+                        return
                     }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
                 }
-                if text.contains("#EXT-X-ENDLIST") { break }
-            } catch {
-                if Task.isCancelled { break }
+                playlistURL = best.1
+                continue
+            }
+
+            var segments: [(URL, String?)] = []
+            var pendingRange: String? = nil
+            for line in text.split(separator: "\n") {
+                let l = String(line).trimmingCharacters(in: .whitespaces)
+                if l.hasPrefix("#EXT-X-MAP") {
+                    if let r = l.range(of: "URI=\""),
+                       let end = l[r.upperBound...].firstIndex(of: "\""),
+                       let u = URL(string: String(l[r.upperBound..<end]),
+                                   relativeTo: playlistURL)?.absoluteURL {
+                        segments.append((u, Self.byteRange(in: l)))
+                    }
+                } else if l.hasPrefix("#EXT-X-BYTERANGE:") {
+                    pendingRange = Self.byteRangeValue(String(l.dropFirst("#EXT-X-BYTERANGE:".count)))
+                } else if !l.isEmpty, !l.hasPrefix("#"),
+                          let u = URL(string: l, relativeTo: playlistURL)?.absoluteURL {
+                    segments.append((u, pendingRange))
+                    pendingRange = nil
+                }
+            }
+            var gotAny = false
+            for (u, range) in segments {
+                if Task.isCancelled { return }
+                let key = u.absoluteString + (range ?? "")
+                if doneSet.contains(key) { continue }
+                doneSet.insert(key)
+                doneOrder.append(key)
+                if doneOrder.count > 4000 {
+                    for old in doneOrder.prefix(2000) { doneSet.remove(old) }
+                    doneOrder.removeFirst(2000)
+                }
+                if let seg = try? await get(u, headers: headers, userAgent: nil, range: range) {
+                    await write(seg)
+                    gotAny = true
+                }
+            }
+            if gotAny { failures = 0 }
+            if text.contains("#EXT-X-ENDLIST") {
+                await finish(generation: gen,
+                             message: written() > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
+                return
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
-        if bytes == 0 { try? FileManager.default.removeItem(at: file) }
+    }
+
+    /// "BYTERANGE=\"length@offset\"" attribute -> Range header value.
+    private nonisolated static func byteRange(in line: String) -> String? {
+        guard let r = line.range(of: "BYTERANGE=\""),
+              let end = line[r.upperBound...].firstIndex(of: "\"") else { return nil }
+        return byteRangeValue(String(line[r.upperBound..<end]))
+    }
+
+    private nonisolated static func byteRangeValue(_ value: String) -> String? {
+        let parts = value.split(separator: "@")
+        guard let length = Int(parts[0]), length > 0 else { return nil }
+        let offset = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+        return "bytes=\(offset)-\(offset + length - 1)"
     }
 }
 
 
-/// 播放页录制中指示：视频左上角小胶囊，红点 + 录制中 mm:ss · MB，实时更新，停录自动消失。
+/// 播放页录制指示：录制中红点胶囊；开始/停止/失败消息短暂显示。
+/// 之前 lastMessage 没人显示，点了录像像没反应。
 struct LiveRecordingBadge: View {
     @ObservedObject private var recorder = LiveRecorder.shared
     @State private var blink = false
     var body: some View {
-        if recorder.isRecording {
-            HStack(spacing: 5) {
-                Circle().fill(.red).frame(width: 8, height: 8)
-                    .opacity(blink ? 0.35 : 1)
-                Text("录制中 \(recorder.statusText)")
+        Group {
+            if recorder.isRecording {
+                HStack(spacing: 5) {
+                    Circle().fill(.red).frame(width: 8, height: 8)
+                        .opacity(blink ? 0.35 : 1)
+                    Text("录制中 \(recorder.statusText)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
+                }
+                .onDisappear { blink = false }
+            } else if let message = recorder.lastMessage {
+                Text(message)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
-                    .monospacedDigit()
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .task(id: message) {
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        if recorder.lastMessage == message { recorder.lastMessage = nil }
+                    }
             }
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Color.black.opacity(0.55), in: Capsule())
-            .allowsHitTesting(false)
-            .accessibilityLabel("录制中 \(recorder.statusText)")
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
-            }
-            .onDisappear { blink = false }
         }
+        .allowsHitTesting(false)
+        .accessibilityLabel(recorder.isRecording ? "录制中 \(recorder.statusText)" : (recorder.lastMessage ?? ""))
     }
 }
 
@@ -291,6 +528,7 @@ struct LiveRecordingsView: View {
         }
         .navigationTitle("我的录像")
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) { storageBar }
         .onAppear { reload() }
         .fullScreenCover(item: $playing) { item in
             LiveRecordingPlayer(file: item)
@@ -304,6 +542,45 @@ struct LiveRecordingsView: View {
 
     private var totalSize: String {
         String(format: "%.1fMB", Double(items.reduce(0) { $0 + $1.size }) / 1_048_576)
+    }
+
+    /// 底部占用显示：录像总占用（含正在录的）+ 手机剩余空间。
+    private var storageBar: some View {
+        let base = items.reduce(Int64(0)) { $0 + $1.size }
+        // The in-progress file may already be listed; don't count it twice.
+        let recorded = recorder.isRecording
+            ? max(base, base - (items.first?.size ?? 0) + recorder.bytes)
+            : base
+        return HStack(spacing: 6) {
+            Image(systemName: "internaldrive")
+            Text("录像占用 \(Self.formatBytes(recorded))")
+            if recorder.isRecording {
+                Text("· 录制中 +\(Self.formatBytes(recorder.bytes))")
+                    .foregroundStyle(.red)
+            }
+            Spacer()
+            if let free = Self.freeSpace {
+                Text("手机剩余 \(Self.formatBytes(free))")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private static func formatBytes(_ bytes: Int64) -> String {
+        let mb = Double(bytes) / 1_048_576
+        if mb >= 1024 { return String(format: "%.2fGB", mb / 1024) }
+        return String(format: "%.1fMB", mb)
+    }
+
+    private static var freeSpace: Int64? {
+        let url = LiveRecorder.directory
+        let values = try? url.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
     }
 
     private func reloadSoon() {
