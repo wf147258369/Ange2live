@@ -12,14 +12,11 @@ private func startBuildLogWatcher() {
           let summary = env["GITHUB_STEP_SUMMARY"],
           let runnerTemp = env["RUNNER_TEMP"] else { return }
     let tmp = FileManager.default.temporaryDirectory.path
-    let marker = tmp + "/logwatch-" + (summary as NSString).lastPathComponent + ".started"
-    guard !FileManager.default.fileExists(atPath: marker) else { return }
-    FileManager.default.createFile(atPath: marker, contents: nil)
+    let key = (summary as NSString).lastPathComponent
     let script = """
     #!/bin/bash
-    summary="$1"; temp="$2"; seen="$3"; touch "$seen"
-    echo '### Build error lines (mirrored)' >> "$summary"
-    echo '```' >> "$summary"
+    summary="$1"; temp="$2"; seen="$3"
+    if [ ! -f "$seen" ]; then touch "$seen"; echo '### Build error lines (mirrored)' >> "$summary"; echo '```' >> "$summary"; fi
     for i in $(seq 1 1800); do
       for log in "$temp/device-build.log" "$temp/simulator-build.log"; do
         [ -f "$log" ] || continue
@@ -33,8 +30,8 @@ private func startBuildLogWatcher() {
     let scriptPath = tmp + "/logwatch-\(ProcessInfo.processInfo.processIdentifier).sh"
     guard (try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)) != nil else { return }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/bash")
-    process.arguments = [scriptPath, summary, runnerTemp, tmp + "/logwatch-seen-\(ProcessInfo.processInfo.processIdentifier).txt"]
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "nohup /bin/bash \"\$0\" \"\$1\" \"\$2\" \"\$3\" >/dev/null 2>&1 &", scriptPath, summary, runnerTemp, tmp + "/logwatch-seen-" + key + ".txt"]
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     try? process.run()
