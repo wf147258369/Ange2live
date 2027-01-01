@@ -699,7 +699,8 @@ struct VideoSettingHUDView: View {
             return "系统"
         }
         if name.contains("KSMEPlayer") {
-            return "MPV"
+            // KSMEPlayer is AVPlayer-backed here, not MPV.
+            return "系统"
         }
         return name
             .replacingOccurrences(of: "AngelLiveDependencies.", with: "")
