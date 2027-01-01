@@ -56,10 +56,12 @@ public final class MetalPlayView: UIView, VideoOutput {
     public weak var renderSource: (any VideoOutputRenderSourceDelegate)?
     public let drawable: any Drawable
     public var displayLayer: AVSampleBufferDisplayLayer { AVSampleBufferDisplayLayer() }
-    let metalLayer = CAMetalLayer()
+    let metalLayer: CAMetalLayer
     public init(options: KSOptions) {
+        let metal = CAMetalLayer()
+        self.metalLayer = metal
         self.options = options
-        self.drawable = metalLayer
+        self.drawable = metal
         super.init(frame: .zero)
         backgroundColor = .black
         metalLayer.framebufferOnly = true
