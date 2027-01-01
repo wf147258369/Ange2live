@@ -79,9 +79,6 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     private var preparedURL: URL?
     private var preparedHeaders: [String: String] = [:]
     private var readyNotifiedItem: ObjectIdentifier?
-    // Retained for the installed item's lifetime; AVURLAsset only weakly
-    // references its resource loader delegate.
-    private var resourceLoader: KSResourceLoader?
     private var stoppedRetryCount = 0
 
     public required convenience init(url: URL, options: KSOptions,
@@ -128,16 +125,16 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
                 headers = headers.filter { $0.key.lowercased() != "user-agent" }
                 headers["User-Agent"] = userAgent
             }
-            if KSResourceLoader.shouldProxy(url: url, isLive: options.isLive) {
+            if KSLocalProxy.shouldProxy(url: url, isLive: options.isLive),
+               let proxyURL = KSLocalProxy.proxyURL(
+                   token: KSLocalProxy.register(headers: headers), for: url) {
                 // Live CDNs reject AVFoundation's own HTTP stack even with
                 // header fields set (-1008/-1102/-11850 on device while
-                // URLSession fetches the same URL fine). Fetch playlists
-                // and segments via URLSession through the resource loader.
-                let loader = KSResourceLoader(headers: headers)
-                resourceLoader = loader
-                let asset = AVURLAsset(url: loader.proxyURL(for: url))
-                asset.resourceLoader.setDelegate(loader, queue: loader.queue)
-                item = AVPlayerItem(asset: asset)
+                // URLSession fetches the same URL fine). AVPlayer talks to
+                // a loopback HTTP proxy; it fetches playlists and segments
+                // via URLSession. (A custom-scheme resource loader cannot
+                // serve segments: CoreMedia -12881.)
+                item = AVPlayerItem(asset: AVURLAsset(url: proxyURL))
             } else if headers.isEmpty {
                 item = AVPlayerItem(url: url)
             } else {
@@ -322,7 +319,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         let base = error ?? NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)
         let nsError = base as NSError
         var detail = "\(nsError.domain) \(nsError.code)"
-        if let event = item.errorLog()?.events.last, event.errorStatusCode != 0 {
+        if let event = item.errorLog()?.events.last, (100...599).contains(event.errorStatusCode) {
             detail += ", HTTP \(event.errorStatusCode)"
         }
         return NSError(domain: nsError.domain, code: nsError.code, userInfo: [

@@ -1,39 +1,28 @@
 import Foundation
-import AVFoundation
-import UniformTypeIdentifiers
+import Network
 
-/// HLS resource proxy: AVPlayer never talks to the CDN directly.
+/// Loopback HTTP proxy for live HLS.
 ///
-/// Why: live CDNs here reject AVFoundation's own HTTP stack even with
-/// AVURLAssetHTTPHeaderFieldsKey set (phone-verified failures
-/// NSURLErrorDomain -1008 / -1102 and AVFoundationErrorDomain -11850,
-/// while the same URLs + headers fetch fine via URLSession/curl), and
-/// some master playlists are single-use (a second fetch fails
-/// "403 session_duplicated"), so a host reopen that recreates the engine
-/// kills the stream. Routing every playlist/segment through URLSession
-/// with the plugin headers, rewriting playlist URIs back through this
-/// loader, and caching master playlists across engines fixes both.
-final class KSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
-    static let scheme = "ksproxy"
-    let queue = DispatchQueue(label: "ksplayer.resource-loader")
-    private let headers: [String: String]
-    private let session: URLSession
-
-    init(headers: [String: String]) {
-        self.headers = headers
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 60
-        session = URLSession(configuration: config)
-        super.init()
-    }
-
-    deinit { session.invalidateAndCancel() }
-
-    /// Only live/HLS-looking HTTP URLs go through the proxy; VOD files and
-    /// FLV keep the direct AVPlayer path (full-download proxying a movie
-    /// would be wrong, and AVPlayer cannot decode FLV either way).
+/// Why not AVAssetResourceLoaderDelegate: AVFoundation accepts a custom
+/// scheme for *playlists* only. Serving media *segments* from a resource
+/// loader fails the whole item with CoreMediaErrorDomain -12881
+/// ("custom url not redirect") -- phone-verified on run #109, and the
+/// documented behaviour. Segments must come from a real URL.
+///
+/// Why a proxy at all: live CDNs here reject AVFoundation's own HTTP
+/// stack even with AVURLAssetHTTPHeaderFieldsKey set (phone-verified
+/// NSURLErrorDomain -1008 / -1102, AVFoundationErrorDomain -11850),
+/// while the same URLs + headers fetch fine via URLSession. So
+/// AVPlayer talks plain HTTP to 127.0.0.1 and this server fetches every
+/// playlist/segment from the CDN via URLSession with the plugin
+/// headers, rewriting playlist URIs back through itself. Master
+/// playlists are cached across engines because some are single-use
+/// (a second fetch fails "403 session_duplicated") and a host reopen
+/// recreates the engine.
+enum KSLocalProxy {
+    /// Only live/HLS-looking HTTP URLs go through the proxy; VOD files
+    /// and FLV keep the direct AVPlayer path (full-download proxying a
+    /// movie would be wrong, and AVPlayer cannot decode FLV either way).
     static func shouldProxy(url: URL, isLive: Bool?) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
@@ -44,76 +33,261 @@ final class KSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
         return isLive == true && !lower.contains(".mp4")
     }
 
-    func proxyURL(for url: URL) -> URL {
-        Self.proxyURL(for: url)
+    static func register(headers: [String: String]) -> String {
+        KSProxyServer.shared.register(headers: headers)
     }
 
-    static func proxyURL(for url: URL) -> URL {
-        let ext = url.pathExtension.lowercased()
-        let name = ext.isEmpty ? "playlist.m3u8" : "file.\(ext)"
+    static func proxyURL(token: String, for url: URL) -> URL? {
+        KSProxyServer.shared.proxyURL(token: token, for: url)
+    }
+}
+
+final class KSProxyServer: @unchecked Sendable {
+    static let shared = KSProxyServer()
+
+    private let queue = DispatchQueue(label: "ksplayer.proxy", attributes: .concurrent)
+    private let lock = NSLock()
+    private let startLock = NSLock()
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private var headersByToken: [String: [String: String]] = [:]
+    private var tokenOrder: [String] = []
+    private let session: URLSession
+
+    private init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        config.httpMaximumConnectionsPerHost = 16
+        session = URLSession(configuration: config)
+    }
+
+    func register(headers: [String: String]) -> String {
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        lock.lock()
+        headersByToken[token] = headers
+        tokenOrder.append(token)
+        // Tokens embedded in cached playlists must stay valid for the
+        // cache TTL; only evict well beyond any live session count.
+        while tokenOrder.count > 32 {
+            headersByToken[tokenOrder.removeFirst()] = nil
+        }
+        lock.unlock()
+        return token
+    }
+
+    func proxyURL(token: String, for url: URL) -> URL? {
+        guard let port = ensureStarted() else { return nil }
+        return Self.makeProxyURL(port: port, token: token, for: url)
+    }
+
+    static func makeProxyURL(port: UInt16, token: String, for url: URL) -> URL? {
+        var ext = url.pathExtension.lowercased()
+        if ext.isEmpty, url.absoluteString.lowercased().contains(".m3u8") { ext = "m3u8" }
+        let name = ext.isEmpty ? "file" : "file.\(ext)"
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
-        let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-        return URL(string: "\(scheme)://stream/\(name)?u=\(encoded)")!
+        guard let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
+        }
+        return URL(string: "http://127.0.0.1:\(port)/s/\(token)/\(name)?u=\(encoded)")
     }
 
-    static func originalURL(from proxyURL: URL) -> URL? {
-        guard proxyURL.scheme == scheme,
-              let components = URLComponents(url: proxyURL, resolvingAgainstBaseURL: false),
-              let decoded = components.queryItems?.first(where: { $0.name == "u" })?.value
-        else { return nil }
-        return URL(string: decoded)
-    }
+    /// Starts the listener once and waits (briefly) for its ephemeral
+    /// port. Called from makePlayerItem on the caller's thread; the
+    /// listener runs on its own queue so this cannot deadlock.
+    private func ensureStarted() -> UInt16? {
+        startLock.lock()
+        defer { startLock.unlock() }
+        lock.lock()
+        if port != 0 {
+            let ready = port
+            lock.unlock()
+            return ready
+        }
+        lock.unlock()
 
-    // MARK: - AVAssetResourceLoaderDelegate
-
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
-        guard let proxyURL = loadingRequest.request.url,
-              let original = Self.originalURL(from: proxyURL) else { return false }
-        KSResourceCache.shared.fetch(url: original, headers: headers, session: session) { [weak self] result in
+        let semaphore = DispatchSemaphore(value: 0)
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        parameters.includePeerToPeer = false
+        guard let newListener = try? NWListener(using: parameters, on: .any) else { return nil }
+        newListener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        newListener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
-            self.queue.async {
-            guard !loadingRequest.isCancelled, !loadingRequest.isFinished else { return }
-            switch result {
-            case .success(let entry):
-                if let info = loadingRequest.contentInformationRequest {
-                    info.contentType = entry.contentType
-                    info.contentLength = Int64(entry.data.count)
-                    info.isByteRangeAccessSupported = true
-                }
-                if let dataRequest = loadingRequest.dataRequest {
-                    let start = max(0, Int(dataRequest.requestedOffset))
-                    if start < entry.data.count {
-                        let available = entry.data.count - start
-                        let length = dataRequest.requestsAllDataToEndOfResource
-                            ? available
-                            : min(available, dataRequest.requestedLength)
-                        if length > 0 {
-                            dataRequest.respond(with: entry.data.subdata(in: start..<(start + length)))
-                        }
-                    }
-                }
-                loadingRequest.finishLoading()
-            case .failure(let error):
-                loadingRequest.finishLoading(with: error)
-            }
+            switch state {
+            case .ready:
+                self.lock.lock()
+                self.port = newListener.port?.rawValue ?? 0
+                self.lock.unlock()
+                semaphore.signal()
+            case .failed, .cancelled:
+                semaphore.signal()
+            default:
+                break
             }
         }
-        return true
+        lock.lock()
+        if listener == nil {
+            listener = newListener
+            lock.unlock()
+            newListener.start(queue: queue)
+        } else {
+            lock.unlock()
+            newListener.cancel()
+        }
+        _ = semaphore.wait(timeout: .now() + 3)
+        lock.lock()
+        let ready = port
+        lock.unlock()
+        return ready == 0 ? nil : ready
     }
 
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        didCancel loadingRequest: AVAssetResourceLoadingRequest) {
-        // Fetches are shared/deduped and short; let them finish into cache.
-        _ = loadingRequest
+    // MARK: - HTTP handling
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receiveRequest(connection, buffer: Data())
+    }
+
+    private func receiveRequest(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { connection.cancel(); return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            if buffer.range(of: Data("\r\n\r\n".utf8)) != nil || isComplete || error != nil {
+                self.serve(connection, requestData: buffer)
+            } else if buffer.count > 65536 {
+                connection.cancel()
+            } else {
+                self.receiveRequest(connection, buffer: buffer)
+            }
+        }
+    }
+
+    private func serve(_ connection: NWConnection, requestData: Data) {
+        guard let text = String(data: requestData, encoding: .utf8) else {
+            respond(connection, status: 400, contentType: "text/plain", body: Data("bad request".utf8))
+            return
+        }
+        let lines = text.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ")
+        guard parts.count >= 2 else {
+            respond(connection, status: 400, contentType: "text/plain", body: Data("bad request".utf8))
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+        var rangeHeader: String?
+        for line in lines.dropFirst() {
+            if line.lowercased().hasPrefix("range:") {
+                rangeHeader = String(line.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard let (token, original) = Self.parseTarget(target) else {
+            respond(connection, status: 404, contentType: "text/plain", body: Data("not found".utf8))
+            return
+        }
+        lock.lock()
+        let headers = headersByToken[token] ?? [:]
+        lock.unlock()
+        let currentPort = port
+        KSResourceCache.shared.fetch(url: original, token: token, port: currentPort,
+                                     headers: headers, session: session) { [weak self] result in
+            guard let self else { connection.cancel(); return }
+            switch result {
+            case .success(let entry):
+                self.respond(connection, status: 200, contentType: entry.contentType,
+                             body: entry.data, rangeHeader: rangeHeader, headOnly: method == "HEAD")
+            case .failure(let error):
+                let message = (error as NSError).localizedDescription
+                self.respond(connection, status: 502, contentType: "text/plain",
+                             body: Data(message.utf8), headOnly: method == "HEAD")
+            }
+        }
+    }
+
+    /// "/s/<token>/file.m3u8?u=<encoded>[&_HLS_msn=...]" -> (token, URL).
+    /// Extra query items are AVPlayer's LL-HLS blocking-reload parameters;
+    /// forward them to the origin so the fetch blocks server-side.
+    static func parseTarget(_ target: String) -> (String, URL)? {
+        guard let components = URLComponents(string: "http://127.0.0.1" + target) else { return nil }
+        let pathParts = components.path.split(separator: "/")
+        guard pathParts.count >= 2, pathParts[0] == "s" else { return nil }
+        let token = String(pathParts[1])
+        let items = components.queryItems ?? []
+        guard let encoded = items.first(where: { $0.name == "u" })?.value,
+              var original = URL(string: encoded) else { return nil }
+        let extra = items.filter { $0.name != "u" }
+        if !extra.isEmpty, var originalComponents = URLComponents(url: original, resolvingAgainstBaseURL: false) {
+            var query = originalComponents.queryItems ?? []
+            query.append(contentsOf: extra)
+            originalComponents.queryItems = query
+            if let rebuilt = originalComponents.url { original = rebuilt }
+        }
+        return (token, original)
+    }
+
+    private func respond(_ connection: NWConnection, status: Int, contentType: String,
+                         body: Data, rangeHeader: String? = nil, headOnly: Bool = false) {
+        var status = status
+        var payload = body
+        var contentRange: String?
+        if status == 200, !body.isEmpty, let rangeHeader,
+           let range = Self.parseRange(rangeHeader, total: body.count) {
+            if range.lowerBound >= body.count, body.count > 0 {
+                status = 416
+                payload = Data()
+                contentRange = "bytes */\(body.count)"
+            } else {
+                let end = min(range.upperBound, body.count)
+                payload = body.subdata(in: range.lowerBound..<end)
+                contentRange = "bytes \(range.lowerBound)-\(end - 1)/\(body.count)"
+                status = 206
+            }
+        }
+        let reason = [200: "OK", 206: "Partial Content", 400: "Bad Request",
+                      404: "Not Found", 416: "Range Not Satisfiable",
+                      502: "Bad Gateway"][status] ?? "OK"
+        var head = "HTTP/1.1 \(status) \(reason)\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        head += "Content-Length: \(payload.count)\r\n"
+        head += "Accept-Ranges: bytes\r\n"
+        head += "Cache-Control: no-store\r\n"
+        if let contentRange { head += "Content-Range: \(contentRange)\r\n" }
+        head += "Connection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        if !headOnly { out.append(payload) }
+        connection.send(content: out, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    static func parseRange(_ header: String, total: Int) -> Range<Int>? {
+        let value = header.lowercased().replacingOccurrences(of: "bytes=", with: "")
+        let bounds = value.split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2 else { return nil }
+        let startText = bounds[0].trimmingCharacters(in: .whitespaces)
+        let endText = bounds[1].trimmingCharacters(in: .whitespaces)
+        if startText.isEmpty {
+            guard let suffix = Int(endText), suffix > 0 else { return nil }
+            return max(0, total - suffix)..<total
+        }
+        guard let start = Int(startText), start >= 0 else { return nil }
+        if endText.isEmpty { return start..<total }
+        guard let end = Int(endText), end >= start else { return nil }
+        return start..<(end + 1)
     }
 }
 
 /// Shared response cache + in-flight dedupe across engines. Master
 /// playlists are cached so a host reopen (new engine, same URL) does not
 /// refetch a single-use master; media playlists are never cached (live
-/// reloads must stay fresh, LL-HLS blocking reload included).
+/// reloads must stay fresh). Segments are cached briefly so range
+/// re-requests and retries do not refetch.
 final class KSResourceCache: @unchecked Sendable {
     static let shared = KSResourceCache()
 
@@ -129,8 +303,8 @@ final class KSResourceCache: @unchecked Sendable {
     private var waiters: [String: [(Result<Entry, Error>) -> Void]] = [:]
     private var totalBytes = 0
 
-    func fetch(url: URL, headers: [String: String], session: URLSession,
-               completion: @escaping (Result<Entry, Error>) -> Void) {
+    func fetch(url: URL, token: String, port: UInt16, headers: [String: String],
+               session: URLSession, completion: @escaping (Result<Entry, Error>) -> Void) {
         let key = url.absoluteString
         lock.lock()
         if let entry = entries[key], Date().timeIntervalSince(entry.storedAt) < entry.ttl {
@@ -145,10 +319,11 @@ final class KSResourceCache: @unchecked Sendable {
         }
         waiters[key] = [completion]
         lock.unlock()
-        perform(url: url, headers: headers, session: session, attempt: 0)
+        perform(url: url, token: token, port: port, headers: headers, session: session, attempt: 0)
     }
 
-    private func perform(url: URL, headers: [String: String], session: URLSession, attempt: Int) {
+    private func perform(url: URL, token: String, port: UInt16, headers: [String: String],
+                         session: URLSession, attempt: Int) {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 30
@@ -160,11 +335,13 @@ final class KSResourceCache: @unchecked Sendable {
             guard let self else { return }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if let error, attempt == 0, (error as? URLError)?.code != .cancelled {
-                self.perform(url: url, headers: headers, session: session, attempt: 1)
+                self.perform(url: url, token: token, port: port, headers: headers,
+                             session: session, attempt: 1)
                 return
             }
             if status >= 500, attempt == 0 {
-                self.perform(url: url, headers: headers, session: session, attempt: 1)
+                self.perform(url: url, token: token, port: port, headers: headers,
+                             session: session, attempt: 1)
                 return
             }
             let result: Result<Entry, Error>
@@ -178,7 +355,11 @@ final class KSResourceCache: @unchecked Sendable {
                                               "resource unavailable [HTTP \(status) \(snippet)]"]))
                 if status == 403 { self.evictPlaylists() }
             } else if let data {
-                result = .success(Self.makeEntry(data: data, response: response, url: url))
+                // Redirects: resolve relative URIs against the final URL.
+                let base = response?.url ?? url
+                result = .success(Self.makeEntry(data: data, response: response,
+                                                 url: url, baseURL: base,
+                                                 token: token, port: port))
             } else {
                 result = .failure(URLError(.badServerResponse))
             }
@@ -218,44 +399,83 @@ final class KSResourceCache: @unchecked Sendable {
         }
     }
 
-    private static func makeEntry(data: Data, response: URLResponse?, url: URL) -> Entry {
+    private static func makeEntry(data: Data, response: URLResponse?, url: URL,
+                                  baseURL: URL, token: String, port: UInt16) -> Entry {
         let mime = (response as? HTTPURLResponse)?.mimeType ?? ""
-        let isPlaylist = mime.contains("mpegurl")
-            || data.prefix(7) == Data("#EXTM3U".utf8)
+        let isPlaylist = mime.contains("mpegurl") || data.prefix(7) == Data("#EXTM3U".utf8)
         if isPlaylist, let text = String(data: data, encoding: .utf8) {
-            let rewritten = rewritePlaylist(text, baseURL: url)
+            let rewritten = rewritePlaylist(text, baseURL: baseURL, token: token, port: port)
             let isMaster = text.contains("#EXT-X-STREAM-INF")
             return Entry(data: Data(rewritten.utf8),
-                         contentType: UTType(mimeType: "application/vnd.apple.mpegurl")?.identifier
-                             ?? "application/vnd.apple.mpegurl",
+                         contentType: "application/vnd.apple.mpegurl",
                          storedAt: Date(),
                          ttl: isMaster ? 120 : 0)
         }
-        let contentType = UTType(mimeType: mime)?.identifier
-            ?? (mime.isEmpty ? "public.data" : mime)
-        return Entry(data: data, contentType: contentType, storedAt: Date(), ttl: 120)
+        return Entry(data: data,
+                     contentType: contentType(mime: mime, url: url),
+                     storedAt: Date(), ttl: 120)
     }
 
-    /// Point every URI in the playlist back through the proxy so segments,
-    /// init maps, parts and rendition playlists also fetch via URLSession
-    /// with the plugin headers.
-    static func rewritePlaylist(_ text: String, baseURL: URL) -> String {
+    /// CDNs often serve segments as application/octet-stream; AVPlayer
+    /// keys off Content-Type, so derive it from the extension first.
+    private static func contentType(mime: String, url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "ts": return "video/mp2t"
+        case "m4s", "cmfv", "cmfa": return "video/iso.segment"
+        case "mp4", "m4v": return "video/mp4"
+        case "aac": return "audio/aac"
+        case "mp3": return "audio/mpeg"
+        case "vtt": return "text/vtt"
+        case "key": return "application/octet-stream"
+        default:
+            return mime.isEmpty ? "application/octet-stream" : mime
+        }
+    }
+
+    /// Point every URI in the playlist back through the proxy so variant
+    /// playlists, segments, init maps and keys also fetch via URLSession
+    /// with the plugin headers. LL-HLS partial-segment tags are dropped:
+    /// parts/preload hints assume incremental delivery, which a
+    /// full-download proxy cannot honour; the EXTINF segments remain and
+    /// playback falls back to standard HLS latency.
+    static func rewritePlaylist(_ text: String, baseURL: URL, token: String, port: UInt16) -> String {
+        var variables: [String: String] = [:]
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("#EXT-X-DEFINE:") else { continue }
+            if let name = attribute("NAME", in: line), let value = attribute("VALUE", in: line) {
+                variables[name] = value
+            }
+        }
+        func substitute(_ uri: String) -> String {
+            var result = uri
+            for (name, value) in variables {
+                result = result.replacingOccurrences(of: "{$" + name + "}", with: value)
+            }
+            return result
+        }
         func proxied(_ uri: String) -> String {
-            let trimmed = uri.trimmingCharacters(in: .whitespaces)
+            let trimmed = substitute(uri.trimmingCharacters(in: .whitespaces))
             guard !trimmed.isEmpty,
                   let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL,
                   let scheme = resolved.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else { return uri }
-            return KSResourceLoader.proxyURL(for: resolved).absoluteString
+                  scheme == "http" || scheme == "https",
+                  let proxy = KSProxyServer.makeProxyURL(port: port, token: token, for: resolved)
+            else { return uri }
+            return proxy.absoluteString
         }
+        let droppedTags = ["#EXT-X-SERVER-CONTROL", "#EXT-X-PART-INF", "#EXT-X-PART:",
+                           "#EXT-X-PRELOAD-HINT", "#EXT-X-RENDITION-REPORT"]
         var lines: [String] = []
         for rawLine in text.components(separatedBy: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty {
                 lines.append(rawLine)
+            } else if droppedTags.contains(where: { line.hasPrefix($0) }) {
+                continue
             } else if line.hasPrefix("#") {
                 var rewritten = rawLine
-                // URI="..." attributes (EXT-X-MEDIA/MAP/PART/KEY/PRELOAD-HINT/…)
+                // URI="..." attributes (EXT-X-MEDIA/MAP/KEY/I-FRAME-STREAM-INF/…)
                 var searchStart = rewritten.startIndex
                 while let attrRange = rewritten.range(of: "URI=\"", range: searchStart..<rewritten.endIndex),
                       let close = rewritten.range(of: "\"", range: attrRange.upperBound..<rewritten.endIndex) {
@@ -270,5 +490,12 @@ final class KSResourceCache: @unchecked Sendable {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static func attribute(_ name: String, in line: String) -> String? {
+        guard let start = line.range(of: name + "=\""),
+              let end = line.range(of: "\"", range: start.upperBound..<line.endIndex)
+        else { return nil }
+        return String(line[start.upperBound..<end.lowerBound])
     }
 }
