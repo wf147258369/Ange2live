@@ -127,6 +127,7 @@ final class LiveRecorder: ObservableObject {
         }
         recordingName = nil
         started = nil
+        objectWillChange.send()
     }
 
     private func addBytes(_ count: Int64, generation gen: Int) {
@@ -491,7 +492,8 @@ struct LiveRecordingBadge: View {
                 if recorder.isRecording {
                     capsule
                         .position(clampedCentre(in: size))
-                        .onTapGesture { recorder.stop() }
+                        .contentShape(Capsule())
+                        .simultaneousGesture(TapGesture().onEnded { recorder.stop() })
                         .gesture(
                             DragGesture(minimumDistance: 6)
                                 .onChanged { dragOffset = $0.translation }
@@ -502,18 +504,6 @@ struct LiveRecordingBadge: View {
                                     dragOffset = .zero
                                 }
                         )
-                } else if let message = recorder.lastMessage {
-                    Text(message)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .position(clampedCentre(in: size))
-                        .allowsHitTesting(false)
-                        .task(id: message) {
-                            try? await Task.sleep(nanoseconds: 3_000_000_000)
-                            if recorder.lastMessage == message { recorder.lastMessage = nil }
-                        }
                 }
             }
             .frame(width: size.width, height: size.height)
