@@ -68,6 +68,13 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public var view: UIView { avView }
     private var statusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
+    // Identity of the item installed by prepareToPlay/replace. prepareToPlay
+    // must be idempotent for the same URL+headers: some HLS master URLs are
+    // single-use (a second fetch fails 403 session_duplicated), and callers
+    // routinely prepare twice (Layer.set -> replace + prepareToPlay).
+    private var preparedURL: URL?
+    private var preparedHeaders: [String: String] = [:]
+    private var readyNotifiedItem: ObjectIdentifier?
 
     public required convenience init(url: URL, options: KSOptions,
                                                 formatContext: FormatContext?) {
@@ -82,9 +89,12 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         avView.playerLayer.player = player
     }
     open func createPlayerItem() async throws -> AVPlayerItem {
+        makePlayerItem()
+    }
+    func makePlayerItem() -> AVPlayerItem {
         switch io {
         case .left(let url):
-            var headers = options.headers
+            let headers = options.headers
             if headers.isEmpty { return AVPlayerItem(url: url) }
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
             return AVPlayerItem(asset: asset)
@@ -92,9 +102,25 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
             return AVPlayerItem(asset: asset)
         }
     }
+    private var currentURL: URL? {
+        if case .left(let url) = io { return url }
+        return (player.currentItem?.asset as? AVURLAsset)?.url
+    }
     open func readyToPlay() {
-        duration = player.currentItem?.duration.seconds ?? 0
+        if let item = player.currentItem {
+            let seconds = item.duration.seconds
+            duration = seconds.isFinite ? seconds : 0
+            if item.presentationSize != .zero { naturalSize = item.presentationSize }
+            let id = ObjectIdentifier(item)
+            if readyNotifiedItem == id {
+                if options.isAutoPlay { play() }
+                return
+            }
+            readyNotifiedItem = id
+        }
         loadState = .playable
+        error = nil
+        delegate?.changeLoadState(player: self)
         delegate?.readyToPlay(player: self)
         if options.isAutoPlay { play() }
     }
@@ -109,7 +135,9 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         seek(time: time, completion: completion)
     }
     open func play() {
-        if player.currentItem == nil { prepareToPlay() }
+        if player.currentItem == nil || player.currentItem?.status == .failed {
+            prepareToPlay()
+        }
         player.play()
         playbackState = .playing
     }
@@ -141,28 +169,45 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         }
     }
     public func prepareToPlay() {
-        Task { [weak self] in
-            guard let self else { return }
-            loadState = .loading
-            let item = try? await createPlayerItem()
-            guard let item else { return }
-            player.replaceCurrentItem(with: item)
-            statusObservation = item.observe(\.status) { [weak self] item, _ in
-                Task { [weak self] in
-                    guard let self else { return }
-                    if item.status == .readyToPlay { readyToPlay() }
-                    else if item.status == .failed {
-                        delegate?.finish(player: self, error: item.error)
-                    }
+        // Idempotent for the same URL+headers while the item is loading or
+        // ready: recreating the item refetches the playlist, which breaks
+        // single-use HLS master URLs (403 session_duplicated).
+        if let item = player.currentItem, item.status != .failed,
+           preparedURL == currentURL, preparedHeaders == options.headers {
+            if item.status == .readyToPlay { readyToPlay() }
+            return
+        }
+        install(item: makePlayerItem())
+    }
+    private func install(item: AVPlayerItem) {
+        statusObservation?.invalidate()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        readyNotifiedItem = nil
+        error = nil
+        loadState = .loading
+        preparedURL = currentURL
+        preparedHeaders = options.headers
+        player.replaceCurrentItem(with: item)
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.player.currentItem === item else { return }
+                if item.status == .readyToPlay {
+                    self.readyToPlay()
+                } else if item.status == .failed {
+                    self.error = item.error
+                    self.loadState = .stalled
+                    self.delegate?.changeLoadState(player: self)
+                    self.delegate?.finish(player: self, error: item.error)
                 }
             }
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: options.playbackTimeInterval, preferredTimescale: 600),
-                queue: .main) { [weak self] time in
-                Task { [weak self] in
-                    guard let self else { return }
-                    delegate?.changePlaybackTime(player: self, time: time.seconds)
-                }
+        }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: options.playbackTimeInterval, preferredTimescale: 600),
+            queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.delegate?.changePlaybackTime(player: self, time: time.seconds)
             }
         }
     }
@@ -171,17 +216,26 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         playbackState = .paused
     }
     public func stop() {
-        Task { [weak self] in
-            guard let self else { return }
-            player.pause()
-            player.replaceCurrentItem(with: nil)
-            playbackState = .stopped
-        }
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        preparedURL = nil
+        preparedHeaders = [:]
+        readyNotifiedItem = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        loadState = .idle
+        playbackState = .stopped
     }
     public func replace(playerItem: any PlayerItem, options: KSOptions) {
         if let item = playerItem as? AVPlayerItem {
             self.options = options
-            Task { [weak self] in self?.player.replaceCurrentItem(with: item) }
+            if player.currentItem === item, item.status != .failed {
+                if item.status == .readyToPlay { readyToPlay() }
+                return
+            }
+            install(item: item)
         } else if let url = playerItem.url {
             replace(io: Either<URL, AVAsset>.left(url), options: options)
         }
@@ -192,16 +246,20 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public func replace(io: Either<URL, AVAsset>, options: KSOptions) {
         self.io = io
         self.options = options
-        Task { [weak self] in
-            self?.player.replaceCurrentItem(with: nil)
-            self?.prepareToPlay()
-        }
+        // prepareToPlay is idempotent for the same URL+headers, so a
+        // replace followed by an explicit prepare fetches only once.
+        prepareToPlay()
     }
     public func replaceCurrentItem(playerItem: AVPlayerItem?) {
-        Task { [weak self] in self?.player.replaceCurrentItem(with: playerItem) }
+        if let playerItem {
+            install(item: playerItem)
+        } else {
+            stop()
+        }
     }
     public func updatePlayableDuration(item: AVPlayerItem) {
-        duration = item.duration.seconds
+        let seconds = item.duration.seconds
+        duration = seconds.isFinite ? seconds : 0
     }
     public func enterBackground() {
         if !KSOptions.canBackgroundPlay { pause() }
