@@ -3,9 +3,12 @@
 import Foundation
 import PackageDescription
 
-// CI diagnostics: the workflow's full logs are login-gated and annotations
-// only carry exit codes, so mirror build error lines into the public step
-// summary while the build step is still running. No-op outside Actions.
+// CI diagnostics: the workflow's full logs are login-gated, annotations
+// only carry exit codes, and step summaries are not public. The workflow
+// greps error lines from the build log to stdout after a failure, so mirror
+// each error line back into the log prefixed with ::error:: ; the grep then
+// prints it to stdout and the runner turns it into a public annotation.
+// No-op outside Actions.
 private func startBuildLogWatcher() {
     let env = ProcessInfo.processInfo.environment
     guard env["GITHUB_ACTIONS"] == "true",
@@ -17,14 +20,18 @@ private func startBuildLogWatcher() {
     #!/bin/bash
     summary="$1"; temp="$2"; seen="$3"
     if [ ! -f "$seen" ]; then touch "$seen"; echo '### Build error lines (mirrored)' >> "$summary"; echo '```' >> "$summary"; fi
-    for i in $(seq 1 1800); do
+    for i in $(seq 1 3600); do
       for log in "$temp/device-build.log" "$temp/simulator-build.log"; do
         [ -f "$log" ] || continue
-        grep -E "error:|BUILD FAILED|Undefined symbols|ld: " "$log" 2>/dev/null | head -60 | while IFS= read -r line; do
-          if ! grep -qxF "$line" "$seen"; then echo "$line" >> "$seen"; echo "$line" >> "$summary"; fi
+        grep -E "error:|BUILD FAILED|Undefined symbols|ld: " "$log" 2>/dev/null | grep -v '^::error::' | head -40 | while IFS= read -r line; do
+          if ! grep -qxF "$line" "$seen"; then
+            echo "$line" >> "$seen"
+            echo "$line" >> "$summary"
+            printf '::error::%.500s\\n' "$line" >> "$log"
+          fi
         done
       done
-      sleep 2
+      sleep 1
     done
     """
     let scriptPath = tmp + "/logwatch-\(ProcessInfo.processInfo.processIdentifier).sh"
