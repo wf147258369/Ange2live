@@ -40,7 +40,10 @@ public protocol MediaPlayerDelegate: AnyObject {
     func playerDidClear(player: some MediaPlayerProtocol)
 }
 
-public protocol MediaPlayerProtocol: MediaPlayback {
+// Sendable: DualStreamPlayer (@MainActor) awaits primary.thumbnailImageAtCurrentTime();
+// without it, sending `any MediaPlayerProtocol` is a data-race error (run #87).
+// Conformers are @MainActor (DualStreamPlayer) or @unchecked Sendable (KSAVPlayer/MediaTransformPlayer).
+public protocol MediaPlayerProtocol: MediaPlayback, Sendable {
     var delegate: (any MediaPlayerDelegate)? { get set }
     var view: UIView { get }
     var playableTime: TimeInterval { get }
