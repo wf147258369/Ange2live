@@ -53,6 +53,12 @@ public enum KSPlayerSessionConfigurator {
                 switch PlayerSettingModel().playerKernel {
                 case .ksplayer:
                     playerTypes = plan.playerKinds.map(playerType(for:))
+                    // FLV/DASH lines are undecodable by the AVPlayer-backed
+                    // engines; route them to VLC automatically instead of
+                    // failing with -11850 until the user finds the switch.
+                    if plan.streamFormat == .flv || plan.streamFormat == .dash {
+                        playerTypes = [KSVLCPlayer.self] + playerTypes
+                    }
                 case .vlc:
                     playerTypes = [KSVLCPlayer.self] + plan.playerKinds.map(playerType(for:))
                 case .system:
