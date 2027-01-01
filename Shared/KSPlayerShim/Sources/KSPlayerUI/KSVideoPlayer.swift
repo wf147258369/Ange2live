@@ -146,9 +146,13 @@ extension KSVideoPlayer {
             }
             let layer = KSOptions.playerLayerType.init(url: url, options: options, delegate: self)
             playerLayer = layer
-            state = layer.state
             let view = layer.makeUIView()
             mountedView = view
+            // Prepare only once mounted and owned by this coordinator
+            // (see KSPlayerLayer.init): preparing earlier let a discarded
+            // first surface cancel the load and forced a refetch.
+            if options.isAutoPlay { layer.prepareToPlay() }
+            state = layer.state
             return view
         }
         public func resetPlayer() {

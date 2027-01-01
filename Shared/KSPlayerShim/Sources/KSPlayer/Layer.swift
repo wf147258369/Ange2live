@@ -69,13 +69,13 @@ extension KSPlayerLayerDelegate {
         triedEngineTypes = [ObjectIdentifier(type(of: player))]
         player.delegate = self
         subtitleModel.url = url
-        // Upstream KSPlayerLayer prepares on init when isAutoPlay; the host
-        // never calls prepareToPlay/play for the first room (only toggles and
-        // foreground-resume), so without this the room sits on the
-        // connecting cover forever. prepareToPlay is idempotent for the
-        // same URL+headers, so a later set(url:) with the same stream does
-        // not refetch a single-use HLS master.
-        if options.isAutoPlay { prepareToPlay() }
+        // Do NOT prepare here. Preparing in init starts loading before the
+        // layer is assigned to its coordinator, mounted in a view, bound to
+        // the host callbacks or attached to the playback/audio session;
+        // a discarded or dismantled first surface then cancels that load
+        // and the remount refetches the stream ("Operation Stopped" on
+        // every platform, including ones that played before this was
+        // added). Coordinator.makeView prepares once mounted instead.
     }
 
     open func makeUIView() -> UIView {
@@ -163,7 +163,15 @@ extension KSPlayerLayerDelegate {
     }
     open func preview(time: TimeInterval?) {}
     open func prepareToPlay() {
-        change(state: .preparing)
+        // Repeated prepare must not drag a ready/playing layer back to
+        // .preparing: the engine's idempotent prepare does not re-notify
+        // readyToPlay for the same item, so the layer would stick there.
+        if player.isReadyToPlay {
+            if options.isAutoPlay { player.play() }
+            change(state: .bufferFinished)
+            return
+        }
+        if state != .buffering { change(state: .preparing) }
         player.prepareToPlay()
     }
     public func readyToPlay(player: some MediaPlayerProtocol) {

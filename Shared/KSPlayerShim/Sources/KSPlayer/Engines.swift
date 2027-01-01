@@ -151,7 +151,10 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
             if item.presentationSize != .zero { naturalSize = item.presentationSize }
             let id = ObjectIdentifier(item)
             if readyNotifiedItem == id {
+                loadState = .playable
+                error = nil
                 if options.isAutoPlay { play() }
+                delegate?.changeLoadState(player: self)
                 return
             }
             readyNotifiedItem = id
