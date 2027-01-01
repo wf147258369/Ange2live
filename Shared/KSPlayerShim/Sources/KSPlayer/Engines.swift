@@ -91,9 +91,12 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public init(io: Either<URL, AVAsset>, options: KSOptions) {
         self.io = io
         self.options = options
-        // Live streams: start as soon as data arrives instead of waiting
-        // for AVPlayer's stall-minimising buffer target.
-        player.automaticallyWaitsToMinimizeStalling = false
+        // Live through the loopback proxy has jittery segment delivery;
+        // starting at the first bytes plays right at the live edge with
+        // almost no cushion and stutters (主人: ST能播放的是卡的).
+        // Let AVPlayer build its stall-minimising buffer for live; VOD
+        // still starts immediately.
+        player.automaticallyWaitsToMinimizeStalling = options.isLive != false
         player.actionAtItemEnd = .pause
         avView.playerLayer.player = player
     }
