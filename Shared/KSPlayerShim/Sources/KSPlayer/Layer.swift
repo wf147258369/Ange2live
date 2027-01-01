@@ -48,6 +48,13 @@ extension KSPlayerLayerDelegate {
         super.init()
         player.delegate = self
         subtitleModel.url = url
+        // Upstream KSPlayerLayer prepares on init when isAutoPlay; the host
+        // never calls prepareToPlay/play for the first room (only toggles and
+        // foreground-resume), so without this the room sits on the
+        // connecting cover forever. prepareToPlay is idempotent for the
+        // same URL+headers, so a later set(url:) with the same stream does
+        // not refetch a single-use HLS master.
+        if options.isAutoPlay { prepareToPlay() }
     }
 
     open func makeUIView() -> UIView {
