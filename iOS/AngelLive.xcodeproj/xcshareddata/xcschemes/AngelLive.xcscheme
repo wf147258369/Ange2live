@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "2700"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES"
+      buildArchitectures = "Automatic">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "CI log watcher"
+               scriptText = "if [ &quot;$GITHUB_ACTIONS&quot; != &quot;true&quot; ]; then exit 0; fi&#10;nohup /bin/bash -c '&#10;for i in $(seq 1 3600); do&#10;  for log in &quot;$RUNNER_TEMP/device-build.log&quot; &quot;$RUNNER_TEMP/simulator-build.log&quot;; do&#10;    [ -f &quot;$log&quot; ] || continue&#10;    size=$(stat -f %z &quot;$log&quot; 2&gt;/dev/null || echo 0)&#10;    [ &quot;$size&quot; -gt 16384 ] || continue&#10;    grep -E &quot;error:|Undefined symbols|ld: &quot; &quot;$log&quot; 2&gt;/dev/null | grep -v &quot;^::error::&quot; | head -8 &gt; /tmp/logwatch-err.txt&#10;    [ -s /tmp/logwatch-err.txt ] || continue&#10;    { while IFS= read -r line; do printf &quot;::error::%.400s\n&quot; &quot;$line&quot;; done &lt; /tmp/logwatch-err.txt; printf &quot;%8192s\n&quot; &quot;&quot;; } | head -c 8192 &gt; /tmp/logwatch-block.txt&#10;    dd if=/tmp/logwatch-block.txt of=&quot;$log&quot; bs=8192 count=1 conv=notrunc 2&gt;/dev/null&#10;    if [ ! -f /tmp/logwatch-summarized ]; then&#10;      touch /tmp/logwatch-summarized&#10;      { echo &quot;### Build error lines (mirrored)&quot;; echo &quot;\`\`\`&quot;; cat /tmp/logwatch-err.txt; echo &quot;\`\`\`&quot;; } &gt;&gt; &quot;$GITHUB_STEP_SUMMARY&quot;&#10;    fi&#10;  done&#10;  sleep 1&#10;done&#10;' &gt;/dev/null 2&gt;&amp;1 &amp;&#10;exit 0&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "FB7077B22EA1D6450059AFD9"
+                     BuildableName = "AngelLive.app"
+                     BlueprintName = "AngelLive"
+                     ReferencedContainer = "container:AngelLive.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "FB7077B22EA1D6450059AFD9"
+               BuildableName = "AngelLive.app"
+               BlueprintName = "AngelLive"
+               ReferencedContainer = "container:AngelLive.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <TestPlans>
+         <TestPlanReference
+            reference = "container:HistorySmoke.xctestplan"
+            default = "YES">
+         </TestPlanReference>
+      </TestPlans>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = ""
+      selectedLauncherIdentifier = "Xcode.IDEFoundation.Launcher.PosixSpawn"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      enableGPUFrameCaptureMode = "3"
+      enableGPUValidationMode = "1"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "FB7077B22EA1D6450059AFD9"
+            BuildableName = "AngelLive.app"
+            BlueprintName = "AngelLive"
+            ReferencedContainer = "container:AngelLive.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+      <MetalAPIValidationSettings
+         isEnabled = "No">
+      </MetalAPIValidationSettings>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "FB7077B22EA1D6450059AFD9"
+            BuildableName = "AngelLive.app"
+            BlueprintName = "AngelLive"
+            ReferencedContainer = "container:AngelLive.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>
