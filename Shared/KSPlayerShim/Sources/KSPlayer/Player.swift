@@ -127,11 +127,19 @@ extension MediaPlayerProtocol {
 }
 extension KSPictureInPictureProtocol {
     public var pictureInPictureViewController: UIViewController? { nil }
+    // Host rebinds the PiP delegate via KVC on the existential; NSObjectProtocol
+    // alone does not expose setValue(forKey:), so forward to NSObject here.
+    public func setValue(_ value: Any?, forKey key: String) {
+        (self as? NSObject)?.setValue(value, forKey: key)
+    }
 }
 
 @MainActor open class KSPictureInPictureController: AVPictureInPictureController, KSPictureInPictureProtocol {
     public required override init(contentSource: AVPictureInPictureController.ContentSource) {
         super.init(contentSource: contentSource)
+    }
+    public required override init?(playerLayer: AVPlayerLayer) {
+        super.init(playerLayer: playerLayer)
     }
     public func start(layer: KSComplexPlayerLayer) { startPictureInPicture() }
     open func didStart(layer: KSComplexPlayerLayer) {}
