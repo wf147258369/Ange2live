@@ -64,7 +64,10 @@ struct ContentView: View {
     private var homePagePreference = HomePagePreference.recommendations
     @AppStorage(HomePagePreference.selectedPluginStorageKey, store: .shared)
     private var selectedHomePluginId = ""
-    @ObservedObject private var recorder = LiveRecorder.shared
+    // Only the recording flag: observing the whole recorder rebuilt the
+    // entire tab/navigation tree on every recorded segment (bytes tick),
+    // which swallowed menu taps and crashed on back-navigation.
+    @State private var isRecording = false
     @Environment(\.presentToast) private var presentToast
     @Environment(\.scenePhase) private var scenePhase
 
@@ -314,6 +317,7 @@ struct ContentView: View {
                 break
             }
         }
+        .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .switchToSettings)) { _ in
             selectedTab = .settings
         }
@@ -681,7 +685,7 @@ struct ContentView: View {
             NavigationStack {
                 LiveRecordingsView()
             }
-            .badge(recorder.isRecording ? Text("录") : nil)
+            .badge(isRecording ? Text("录") : nil)
             .tabBarSelection(tab: .recordings, selection: tabSelection)
         } label: {
             tabLabel(Text("录像"), icon: .recordings, for: .recordings)
@@ -741,7 +745,7 @@ struct ContentView: View {
             NavigationStack {
                 LiveRecordingsView()
             }
-            .badge(recorder.isRecording ? Text("录") : nil)
+            .badge(isRecording ? Text("录") : nil)
             .tabItem {
                 tabLabel(Text("录像"), icon: .recordings, for: .recordings)
             }

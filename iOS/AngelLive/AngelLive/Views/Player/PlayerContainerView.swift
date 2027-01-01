@@ -156,10 +156,10 @@ struct PlayerContentView: View {
                 alignment: .center
             )
             .background(usesExpandedLayout || isFullscreen ? Color.black : Color.clear)
-            .overlay(alignment: .topLeading) {
+            .overlay {
+                // Full-area overlay: the badge positions/drags itself
+                // (stored normalised centre) inside the player area.
                 LiveRecordingBadge()
-                    .padding(.top, (isVerticalLiveMode || isFullscreen) ? 56 : 10)
-                    .padding(.leading, 12)
             }
             .overlay(alignment: .top) {
                 if !isCoveredByEntryLoading, let notice = visibleRecoveryNotice {

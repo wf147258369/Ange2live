@@ -76,7 +76,10 @@ extension KSVideoPlayer: UIViewRepresentable {
         // remount then refetched the stream (single-use HLS masters fail
         // that second fetch: "Operation Stopped").
         guard coordinator.mountedView === view || coordinator.mountedView == nil else { return }
-        coordinator.resetPlayer()
+        // Deferred: resetting synchronously here publishes state changes
+        // from inside SwiftUI's view-teardown pass (back-navigation
+        // crash); pause now, tear down next runloop if still unmounted.
+        coordinator.scheduleResetPlayer()
     }
 }
 
@@ -155,7 +158,21 @@ extension KSVideoPlayer {
             state = layer.state
             return view
         }
+        /// Pause immediately, tear down on the next runloop unless a
+        /// surface remounted meanwhile (cancelled swipe-back, room
+        /// switch reusing this coordinator with a new layer).
+        public func scheduleResetPlayer() {
+            let layer = playerLayer
+            layer?.pause()
+            mountedView = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.playerLayer === layer,
+                      self.mountedView == nil else { return }
+                self.resetPlayer()
+            }
+        }
         public func resetPlayer() {
+            guard playerLayer != nil || state != .initialized else { return }
             onStateChanged = nil
             onPlay = nil
             onFinish = nil

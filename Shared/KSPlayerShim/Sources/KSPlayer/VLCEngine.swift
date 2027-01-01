@@ -73,10 +73,32 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
     }
 
     deinit {
+        // libvlc stop is asynchronous; releasing the player (and its
+        // drawable) mid-stop crashes on room exit. Detach callbacks
+        // and keep the player alive briefly past deinit.
+        player.delegate = nil
+        player.drawable = nil
         player.stop()
+        Self.retire(player)
+    }
+
+    private static let retireLock = NSLock()
+    private static var retiring: [VLCMediaPlayer] = []
+    private static func retire(_ player: VLCMediaPlayer) {
+        retireLock.lock()
+        retiring.append(player)
+        retireLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            retireLock.lock()
+            retiring.removeAll { $0 === player }
+            retireLock.unlock()
+        }
     }
 
     public func prepareToPlay() {
+        // stop() detaches these; restore for reuse.
+        player.delegate = self
+        player.drawable = view
         let key = url.absoluteString + "|" + options.headers.description
         if preparedKey == key, playbackState != .stopped { return }
         preparedKey = key
@@ -131,6 +153,8 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
         generation &+= 1
         preparedKey = nil
         readyNotified = false
+        player.delegate = nil
+        player.drawable = nil
         player.stop()
         loadState = .idle
         playbackState = .stopped

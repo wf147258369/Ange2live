@@ -36,6 +36,12 @@ final class LiveRecorder: ObservableObject {
     @Published var lastMessage: String? = nil
 
     private var task: Task<Void, Never>? = nil
+    // Dedicated session per recording: stop() invalidates it, which
+    // aborts in-flight segment/byte-stream downloads immediately.
+    // Task cancellation alone does not reliably interrupt
+    // URLSession.AsyncBytes iteration, so a stopped recording could
+    // keep downloading (and keep the file open) indefinitely.
+    private var session: URLSession? = nil
     private var started: Date? = nil
     private var timer: Timer? = nil
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
@@ -44,6 +50,14 @@ final class LiveRecorder: ObservableObject {
     private var generation = 0
 
     var isRecording: Bool { recordingName != nil }
+
+    /// Flag-only publisher for host views (tab badge, room menu).
+    /// Observing the whole recorder rebuilt those trees on every
+    /// bytes/seconds tick: menu taps were swallowed (停止录像没反应)
+    /// and popping the room crashed under the rebuild storm.
+    var isRecordingPublisher: AnyPublisher<Bool, Never> {
+        $recordingName.map { $0 != nil }.removeDuplicates().eraseToAnyPublisher()
+    }
     var statusText: String {
         String(format: "%02d:%02d · %.1fMB", seconds / 60, seconds % 60, Double(bytes) / 1_048_576)
     }
@@ -68,7 +82,6 @@ final class LiveRecorder: ObservableObject {
         let tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let s = self.started else { return }
-                self.objectWillChange.send()
                 self.seconds = Int(Date().timeIntervalSince(s))
             }
         }
@@ -80,12 +93,19 @@ final class LiveRecorder: ObservableObject {
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "live-recording") { [weak self] in
             self?.stop()
         }
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 20
+        config.httpMaximumConnectionsPerHost = 8
+        let recordingSession = URLSession(configuration: config)
+        session = recordingSession
         let recordName = recordingName ?? "直播"
         // Recording downloads run off the main actor: segment fetches
         // and per-byte direct-stream reads on main froze the UI.
         task = Task.detached(priority: .utility) { [weak self] in
             await self?.run(name: recordName, generation: gen, url: url,
-                            headers: headers ?? [:], userAgent: userAgent)
+                            headers: headers ?? [:], userAgent: userAgent,
+                            session: recordingSession)
         }
         lastMessage = "开始录像"
     }
@@ -98,6 +118,8 @@ final class LiveRecorder: ObservableObject {
         }
         task?.cancel()
         task = nil
+        session?.invalidateAndCancel()
+        session = nil
         timer?.invalidate()
         timer = nil
         if recordingName != nil, showMessage {
@@ -109,7 +131,6 @@ final class LiveRecorder: ObservableObject {
 
     private func addBytes(_ count: Int64, generation gen: Int) {
         guard gen == generation else { return }
-        objectWillChange.send()
         bytes += count
     }
 
@@ -122,6 +143,8 @@ final class LiveRecorder: ObservableObject {
             bgTask = .invalid
         }
         task = nil
+        session?.invalidateAndCancel()
+        session = nil
         timer?.invalidate()
         timer = nil
         recordingName = nil
@@ -141,8 +164,9 @@ final class LiveRecorder: ObservableObject {
     }
 
     private nonisolated func get(_ url: URL, headers: [String: String],
-                                 userAgent: String?, range: String? = nil) async throws -> Data {
-        let (data, resp) = try await URLSession.shared.data(
+                                 userAgent: String?, range: String? = nil,
+                                 session: URLSession) async throws -> Data {
+        let (data, resp) = try await session.data(
             for: request(url, headers: headers, userAgent: userAgent, range: range))
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             throw NSError(domain: "LiveRecorder", code: http.statusCode,
@@ -171,7 +195,8 @@ final class LiveRecorder: ObservableObject {
     }
 
     private nonisolated func run(name: String, generation gen: Int, url: URL,
-                                 headers: [String: String], userAgent: String?) async {
+                                 headers: [String: String], userAgent: String?,
+                                 session: URLSession) async {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMdd-HHmmss"
         let lower = url.absoluteString.lowercased()
@@ -212,16 +237,16 @@ final class LiveRecorder: ObservableObject {
         }
 
         if knownDirect {
-            await directStream(url: url, headers: merged, write: write)
+            await directStream(url: url, headers: merged, session: session, write: write)
         } else if lower.contains(".m3u8") {
             if let proxied = proxiedURL() {
                 await hlsLoop(playlistURL: proxied, initialText: nil,
-                              headers: [:], generation: gen, write: write,
-                              written: { written })
+                              headers: [:], generation: gen, session: session,
+                              write: write, written: { written })
             } else {
                 await hlsLoop(playlistURL: url, initialText: nil,
-                              headers: merged, generation: gen, write: write,
-                              written: { written })
+                              headers: merged, generation: gen, session: session,
+                              write: write, written: { written })
             }
         } else {
             // No extension: ST 原画 master looks like this, but so do
@@ -230,7 +255,7 @@ final class LiveRecorder: ObservableObject {
             // endless direct stream); playlists then switch to the
             // proxy, direct streams keep flowing from the probe.
             do {
-                let (stream, resp) = try await URLSession.shared.bytes(
+                let (stream, resp) = try await session.bytes(
                     for: request(url, headers: merged, userAgent: nil))
                 if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
                     throw NSError(domain: "LiveRecorder", code: http.statusCode, userInfo: nil)
@@ -248,13 +273,13 @@ final class LiveRecorder: ObservableObject {
                     }
                     if let proxied = proxiedURL() {
                         await hlsLoop(playlistURL: proxied, initialText: nil,
-                                      headers: [:], generation: gen, write: write,
-                                      written: { written })
+                                      headers: [:], generation: gen, session: session,
+                                      write: write, written: { written })
                     } else {
                         await hlsLoop(playlistURL: url,
                                       initialText: String(data: data, encoding: .utf8),
-                                      headers: merged, generation: gen, write: write,
-                                      written: { written })
+                                      headers: merged, generation: gen, session: session,
+                                      write: write, written: { written })
                     }
                 } else {
                     var buffer = prefix
@@ -283,11 +308,11 @@ final class LiveRecorder: ObservableObject {
     }
 
     private nonisolated func directStream(
-        url: URL, headers: [String: String],
+        url: URL, headers: [String: String], session: URLSession,
         write: (Data) async -> Void
     ) async {
         do {
-            let (stream, resp) = try await URLSession.shared.bytes(
+            let (stream, resp) = try await session.bytes(
                 for: request(url, headers: headers, userAgent: nil))
             if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
                 throw URLError(.badServerResponse)
@@ -308,7 +333,7 @@ final class LiveRecorder: ObservableObject {
 
     private nonisolated func hlsLoop(
         playlistURL startURL: URL, initialText: String?,
-        headers: [String: String], generation gen: Int,
+        headers: [String: String], generation gen: Int, session: URLSession,
         write: (Data) async -> Void, written: () -> Int64
     ) async {
         var playlistURL = startURL
@@ -323,7 +348,7 @@ final class LiveRecorder: ObservableObject {
                 pendingText = nil
             } else {
                 do {
-                    let data = try await get(playlistURL, headers: headers, userAgent: nil)
+                    let data = try await get(playlistURL, headers: headers, userAgent: nil, session: session)
                     guard let decoded = String(data: data, encoding: .utf8),
                           decoded.contains("#EXTM3U") else {
                         throw URLError(.badServerResponse)
@@ -397,7 +422,7 @@ final class LiveRecorder: ObservableObject {
                 if Task.isCancelled { return }
                 let key = u.absoluteString + (range ?? "")
                 if doneSet.contains(key) { continue }
-                if let seg = try? await get(u, headers: headers, userAgent: nil, range: range) {
+                if let seg = try? await get(u, headers: headers, userAgent: nil, range: range, session: session) {
                     doneSet.insert(key)
                     doneOrder.append(key)
                     if doneOrder.count > 4000 {
@@ -434,66 +459,159 @@ final class LiveRecorder: ObservableObject {
 }
 
 
-/// 播放页录制指示：录制中红点胶囊；开始/停止/失败消息短暂显示。
-/// 之前 lastMessage 没人显示，点了录像像没反应。
+/// 播放页录制指示：小号半透明深色胶囊（红点闪烁 + 时长·大小 + 停止键），
+/// 可拖到播放区任意位置，位置记住。之前整条大红胶囊太扎眼也挡画面。
 struct LiveRecordingBadge: View {
     @ObservedObject private var recorder = LiveRecorder.shared
     @State private var blink = false
+    // Normalised centre position inside the player area; default
+    // top-leading, clear of the status bar / Dynamic Island.
+    @AppStorage("liveRecordingBadgeX") private var storedX = 0.16
+    @AppStorage("liveRecordingBadgeY") private var storedY = 0.10
+    @State private var dragOffset: CGSize = .zero
+
     var body: some View {
-        Group {
-            if recorder.isRecording {
-                HStack(spacing: 7) {
-                    Circle().fill(.white).frame(width: 12, height: 12)
-                        .opacity(blink ? 0.25 : 1)
-                    Text("录制中 \(recorder.statusText)")
-                        .font(.system(size: 16, weight: .bold))
+        GeometryReader { geometry in
+            let size = geometry.size
+            Group {
+                if recorder.isRecording {
+                    capsule
+                        .position(clampedCentre(in: size))
+                        .gesture(
+                            DragGesture(minimumDistance: 6)
+                                .onChanged { dragOffset = $0.translation }
+                                .onEnded { value in
+                                    let centre = clampedCentre(in: size)
+                                    storedX = Double(centre.x / max(size.width, 1))
+                                    storedY = Double(centre.y / max(size.height, 1))
+                                    dragOffset = .zero
+                                }
+                        )
+                } else if let message = recorder.lastMessage {
+                    Text(message)
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
-                        .monospacedDigit()
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .position(clampedCentre(in: size))
+                        .allowsHitTesting(false)
+                        .task(id: message) {
+                            try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            if recorder.lastMessage == message { recorder.lastMessage = nil }
+                        }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Color.red.opacity(0.92), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
-                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                .onAppear {
-                    withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
-                }
-                .onDisappear { blink = false }
-            } else if let message = recorder.lastMessage {
-                Text(message)
-                    .font(.system(size: 12, weight: .semibold))
+            }
+            .frame(width: size.width, height: size.height)
+        }
+        .accessibilityLabel(recorder.isRecording ? "录制中 \(recorder.statusText)" : (recorder.lastMessage ?? ""))
+    }
+
+    private var capsule: some View {
+        HStack(spacing: 6) {
+            Circle().fill(.red).frame(width: 8, height: 8)
+                .opacity(blink ? 0.25 : 1)
+            Text(recorder.statusText)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .monospacedDigit()
+            Button {
+                recorder.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 5)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-                    .task(id: message) {
-                        try? await Task.sleep(nanoseconds: 3_000_000_000)
-                        if recorder.lastMessage == message { recorder.lastMessage = nil }
-                    }
+                    .frame(width: 22, height: 22)
+                    .background(Color.red.opacity(0.85), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("停止录像")
+        }
+        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 4)
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
+        }
+        .onDisappear { blink = false }
+    }
+
+    private func clampedCentre(in size: CGSize) -> CGPoint {
+        let base = CGPoint(x: storedX * size.width, y: storedY * size.height)
+        let moved = CGPoint(x: base.x + dragOffset.width, y: base.y + dragOffset.height)
+        // Keep the whole capsule on the player area.
+        return CGPoint(
+            x: min(max(moved.x, 72), max(size.width - 72, 72)),
+            y: min(max(moved.y, 18), max(size.height - 18, 18))
+        )
+    }
+}
+
+private struct LiveRecordingNowRow: View {
+    @ObservedObject private var recorder = LiveRecorder.shared
+    var onStop: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(.red).frame(width: 10, height: 10)
+            Text("正在录像 \(recorder.recordingName ?? "") · \(recorder.statusText)")
+            Spacer()
+            Button("停止") { recorder.stop(); onStop() }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+        }
+    }
+}
+
+private struct LiveRecordingStorageBar: View {
+    @ObservedObject private var recorder = LiveRecorder.shared
+    let items: [LiveRecordingFile]
+    var body: some View {
+        let base = items.reduce(Int64(0)) { $0 + $1.size }
+        let recorded = recorder.isRecording
+            ? max(base, base - (items.first?.size ?? 0) + recorder.bytes)
+            : base
+        HStack(spacing: 6) {
+            Image(systemName: "internaldrive")
+            Text("录像占用 \(formatBytes(recorded))")
+            if recorder.isRecording {
+                Text("· 录制中 +\(formatBytes(recorder.bytes))")
+                    .foregroundStyle(.red)
+            }
+            Spacer()
+            if let free = freeSpace {
+                Text("手机剩余 \(formatBytes(free))")
+                    .foregroundStyle(.secondary)
             }
         }
-        .allowsHitTesting(false)
-        .accessibilityLabel(recorder.isRecording ? "录制中 \(recorder.statusText)" : (recorder.lastMessage ?? ""))
+        .font(.footnote)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+    private func formatBytes(_ bytes: Int64) -> String {
+        let mb = Double(bytes) / 1_048_576
+        if mb >= 1024 { return String(format: "%.2fGB", mb / 1024) }
+        return String(format: "%.1fMB", mb)
+    }
+    private var freeSpace: Int64? {
+        try? LiveRecorder.directory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage
     }
 }
 
 struct LiveRecordingsView: View {
-    @ObservedObject private var recorder = LiveRecorder.shared
+    // Boolean only; per-segment ticks live in the small subviews below
+    // so the list (and its 停止 button) is not rebuilt every segment.
+    @State private var isRecording = false
     @State private var items: [LiveRecordingFile] = []
     @State private var playing: LiveRecordingFile? = nil
     @State private var message: String? = nil
 
     var body: some View {
         List {
-            if recorder.isRecording {
-                Section {
-                    HStack(spacing: 8) {
-                        Circle().fill(.red).frame(width: 10, height: 10)
-                        Text("正在录像 \(recorder.recordingName ?? "") · \(recorder.statusText)")
-                        Spacer()
-                        Button("停止") { recorder.stop(); reloadSoon() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                    }
-                }
+            if isRecording {
+                Section { LiveRecordingNowRow(onStop: reloadSoon) }
             }
             if items.isEmpty {
                 Section {
@@ -545,6 +663,7 @@ struct LiveRecordingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { storageBar }
         .onAppear { reload() }
+        .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .fullScreenCover(item: $playing) { item in
             LiveRecordingPlayer(file: item)
         }
@@ -561,28 +680,7 @@ struct LiveRecordingsView: View {
 
     /// 底部占用显示：录像总占用（含正在录的）+ 手机剩余空间。
     private var storageBar: some View {
-        let base = items.reduce(Int64(0)) { $0 + $1.size }
-        // The in-progress file may already be listed; don't count it twice.
-        let recorded = recorder.isRecording
-            ? max(base, base - (items.first?.size ?? 0) + recorder.bytes)
-            : base
-        return HStack(spacing: 6) {
-            Image(systemName: "internaldrive")
-            Text("录像占用 \(Self.formatBytes(recorded))")
-            if recorder.isRecording {
-                Text("· 录制中 +\(Self.formatBytes(recorder.bytes))")
-                    .foregroundStyle(.red)
-            }
-            Spacer()
-            if let free = Self.freeSpace {
-                Text("手机剩余 \(Self.formatBytes(free))")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .font(.footnote)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
+        LiveRecordingStorageBar(items: items)
     }
 
     private static func formatBytes(_ bytes: Int64) -> String {
