@@ -63,8 +63,8 @@ extension KSPlayerLayerDelegate {
         self.url = url
         self.options = options
         self.delegate = delegate
-        let type = options.playerTypes.first ?? KSMEPlayer.self
-        self.player = type.init(url: url, options: options, formatContext: nil)
+        let engineType = options.playerTypes.first ?? KSMEPlayer.self
+        self.player = engineType.init(url: url, options: options, formatContext: nil)
         super.init()
         triedEngineTypes = [ObjectIdentifier(type(of: player))]
         player.delegate = self
