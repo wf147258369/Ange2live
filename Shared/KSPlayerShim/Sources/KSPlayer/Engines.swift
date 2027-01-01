@@ -211,7 +211,9 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public func startRecord(url: URL) {}
     public func stopRecord() {}
     public func configPIP() {
-        pipController = KSPictureInPictureController(playerLayer: avView.playerLayer)
+        // KSPictureInPictureController is @MainActor; callers are on main.
+        let layer = avView.playerLayer
+        pipController = MainActor.assumeIsolated { KSPictureInPictureController(playerLayer: layer) }
     }
 }
 
