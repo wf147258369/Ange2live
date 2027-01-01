@@ -192,9 +192,3 @@ public final class ControllerTimeModel: ObservableObject {
     public init() {}
 }
 
-extension View {
-    public func onBufferChanged(_ handler: @escaping (Int, TimeInterval) -> Void) -> some View { self }
-    public func onKeyPressLeftArrow(_ handler: @escaping () -> Void) -> some View { self }
-    public func onKeyPressRightArrow(_ handler: @escaping () -> Void) -> some View { self }
-    public func onKeyPressSapce(_ handler: @escaping () -> Void) -> some View { self }
-}
