@@ -39,6 +39,7 @@ struct MoreActionsButton: View {
     // Boolean only (see ContentView): per-segment bytes ticks rebuilt
     // this view and the presented menu, so 停止录像 taps were swallowed.
     @State private var isRecording = false
+    @State private var playerSettingModel = PlayerSettingModel()
     @State private var presentedSheet: MoreActionsSheet?
     @State private var buttonPressed = false
     @State private var showSubtitleLanguages = false
@@ -68,6 +69,20 @@ struct MoreActionsButton: View {
                         onShowQualityPanel?()
                     }
                 }
+
+                // Engine switch right here too, no need to open 播放设置.
+                Picker("播放引擎", selection: Binding(
+                    get: { playerSettingModel.playerKernel },
+                    set: { newValue in
+                        playerSettingModel.playerKernel = newValue
+                        viewModel.refreshPlayback()
+                    }
+                )) {
+                    Text("自动").tag(PlayerKernel.ksplayer)
+                    Text("系统").tag(PlayerKernel.system)
+                    Text("VLC").tag(PlayerKernel.vlc)
+                }
+                .pickerStyle(.inline)
 
                 if isRecording {
                     Button("停止录像", systemImage: "stop.circle.fill") {
