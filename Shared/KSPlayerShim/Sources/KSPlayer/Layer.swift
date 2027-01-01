@@ -168,7 +168,7 @@ extension KSPlayerLayerDelegate {
     public var isPictureInPictureActive: Bool {
         player.pipController?.isPictureInPictureActive ?? false
     }
-    deinit { options.playerLayerDeinit() }
+    isolated deinit { options.playerLayerDeinit() }
 }
 
 @MainActor open class KSComplexPlayerLayer: KSPlayerLayer, AVPictureInPictureControllerDelegate {
