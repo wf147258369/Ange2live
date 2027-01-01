@@ -31,7 +31,7 @@ private func startBuildLogWatcher() {
     guard (try? script.write(toFile: scriptPath, atomically: true, encoding: .utf8)) != nil else { return }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = ["-c", "nohup /bin/bash \"\$0\" \"\$1\" \"\$2\" \"\$3\" >/dev/null 2>&1 &", scriptPath, summary, runnerTemp, tmp + "/logwatch-seen-" + key + ".txt"]
+    process.arguments = ["-c", "nohup /bin/bash \"$0\" \"$1\" \"$2\" \"$3\" >/dev/null 2>&1 &", scriptPath, summary, runnerTemp, tmp + "/logwatch-seen-" + key + ".txt"]
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     try? process.run()
