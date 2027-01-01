@@ -30,8 +30,28 @@ extension KSPlayerLayerDelegate {
     public private(set) var options: KSOptions
     public let subtitleView = MetalSubtitleView()
     public var player: any MediaPlayerProtocol {
-        didSet { player.delegate = self }
+        didSet {
+            guard oldValue !== player else { return }
+            // Contract (host reopen/fallback relies on it): replacing the
+            // engine stops and unmounts the old one and transfers playback
+            // settings. Without the stop, the retired engine keeps loading
+            // the same stream and competes with its replacement — fatal for
+            // single-use HLS master URLs (session_duplicated 403).
+            player.isMuted = oldValue.isMuted
+            player.playbackVolume = oldValue.playbackVolume
+            player.playbackRate = oldValue.playbackRate
+            player.contentMode = oldValue.contentMode
+            player.delegate = self
+            oldValue.delegate = nil
+            oldValue.stop()
+            oldValue.view.removeFromSuperview()
+            if let containerView {
+                embed(player.view, in: containerView)
+                embed(subtitleView, in: containerView)
+            }
+        }
     }
+    private var triedEngineTypes: [ObjectIdentifier] = []
     public private(set) var url: URL
     @Published public private(set) var state: KSPlayerState = .initialized
     public let subtitleModel = SubtitleModel()
@@ -46,6 +66,7 @@ extension KSPlayerLayerDelegate {
         let type = options.playerTypes.first ?? KSMEPlayer.self
         self.player = type.init(url: url, options: options, formatContext: nil)
         super.init()
+        triedEngineTypes = [ObjectIdentifier(type(of: player))]
         player.delegate = self
         subtitleModel.url = url
         // Upstream KSPlayerLayer prepares on init when isAutoPlay; the host
@@ -86,6 +107,8 @@ extension KSPlayerLayerDelegate {
         self.url = url
         if let options { self.options = options }
         subtitleModel.url = url
+        triedEngineTypes = [ObjectIdentifier(type(of: player))]
+        change(state: .preparing)
         player.replace(url: url, options: self.options)
         delegate?.player(layer: self, url: url)
         delegate?.playerDidReplace(layer: self)
@@ -94,19 +117,29 @@ extension KSPlayerLayerDelegate {
     public func replace(playerItem: any PlayerItem, options: KSOptions) {
         self.options = options
         if let url = playerItem.url { self.url = url; subtitleModel.url = url }
+        triedEngineTypes = [ObjectIdentifier(type(of: player))]
+        change(state: .preparing)
         player.replace(playerItem: playerItem, options: options)
         delegate?.playerDidReplace(layer: self)
+        if options.isAutoPlay { prepareToPlay() }
     }
     open func change(state: KSPlayerState) {
         self.state = state
         delegate?.player(layer: self, state: state)
     }
+    private func isCurrent(_ sender: some MediaPlayerProtocol) -> Bool {
+        ObjectIdentifier(sender) == ObjectIdentifier(player)
+    }
     open func changePlaybackTime(player: some MediaPlayerProtocol, time: TimeInterval) {
+        guard isCurrent(player) else { return }
         delegate?.player(layer: self, currentTime: time, totalTime: player.duration)
     }
     open func play() {
         player.play()
-        change(state: .bufferFinished)
+        // Only claim bufferFinished once the item is actually ready;
+        // claiming it during prepare lifts the connecting cover and arms
+        // stall recovery against a stream that has not started.
+        change(state: player.isReadyToPlay ? .bufferFinished : .buffering)
     }
     open func pause() {
         player.pause()
@@ -134,9 +167,11 @@ extension KSPlayerLayerDelegate {
         player.prepareToPlay()
     }
     public func readyToPlay(player: some MediaPlayerProtocol) {
+        guard isCurrent(player) else { return }
         change(state: .readyToPlay)
     }
     open func changeLoadState(player: some MediaPlayerProtocol) {
+        guard isCurrent(player) else { return }
         switch player.loadState {
         case .loading, .stalled: change(state: .buffering)
         case .playable, .playthroughOK:
@@ -145,21 +180,49 @@ extension KSPlayerLayerDelegate {
         }
     }
     public func changeBuffering(player: some MediaPlayerProtocol, progress: UInt8) {
+        guard isCurrent(player) else { return }
         bufferingProgress = progress
         delegate?.player(layer: self, bufferedCount: Int(progress), consumeTime: 0)
     }
     public func playBack(player: some MediaPlayerProtocol, loopCount: Int) {
+        guard isCurrent(player) else { return }
         self.loopCount = loopCount
     }
     open func reachEndOfStream(player: some MediaPlayerProtocol) {
+        guard isCurrent(player) else { return }
         change(state: .playedToTheEnd)
         delegate?.playerDidEOF(layer: self)
     }
     open func finish(player: some MediaPlayerProtocol, error: (any Error)?) {
-        if error != nil { change(state: .error) }
+        guard isCurrent(player) else { return }
+        if let error {
+            if let avError = error as? AVError, avError.code == .operationCancelled { return }
+            if let urlError = error as? URLError, urlError.code == .cancelled { return }
+            // Upstream contract: on engine failure, advance to the next
+            // untried engine type in options.playerTypes. Skip types that
+            // share the AVFoundation backend (KSMEPlayer/KSAVPlayer here):
+            // retrying them refetches the same URL, which breaks single-use
+            // HLS masters and only delays the real error.
+            let avBackend: Set<ObjectIdentifier> = [
+                ObjectIdentifier(KSAVPlayer.self), ObjectIdentifier(KSMEPlayer.self),
+            ]
+            let currentIsAV = avBackend.contains(ObjectIdentifier(type(of: player)))
+            if let nextType = options.playerTypes.first(where: { type in
+                let id = ObjectIdentifier(type)
+                return !triedEngineTypes.contains(id) && !(currentIsAV && avBackend.contains(id))
+            }) {
+                triedEngineTypes.append(ObjectIdentifier(nextType))
+                let next = nextType.init(url: url, options: options, formatContext: nil)
+                self.player = next
+                prepareToPlay()
+                return
+            }
+            change(state: .error)
+        }
         delegate?.player(layer: self, finish: error)
     }
     public func playerDidClear(player: some MediaPlayerProtocol) {
+        guard isCurrent(player) else { return }
         delegate?.playerDidClear(layer: self)
     }
     public func select(subtitleInfo: (any SubtitleInfo)?, isSecondary: Bool = false) {
@@ -175,7 +238,11 @@ extension KSPlayerLayerDelegate {
     public var isPictureInPictureActive: Bool {
         player.pipController?.isPictureInPictureActive ?? false
     }
-    isolated deinit { options.playerLayerDeinit() }
+    isolated deinit {
+        player.delegate = nil
+        player.stop()
+        options.playerLayerDeinit()
+    }
 }
 
 @MainActor open class KSComplexPlayerLayer: KSPlayerLayer, AVPictureInPictureControllerDelegate {

@@ -62,12 +62,16 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         set { player.usesExternalPlaybackWhileExternalScreenIsActive = newValue }
     }
     public var isExternalPlaybackActive: Bool { player.isExternalPlaybackActive }
-    public let player = AVQueuePlayer()
+    public let player = AVPlayer()
     public var playerLayer: AVPlayerLayer { avView.playerLayer }
     public let avView = KSAVPlayerView()
     public var view: UIView { avView }
     private var statusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
+    private var endObserver: (any NSObjectProtocol)?
+    // Bumped on every install/stop so a queued KVO callback from a retired
+    // item can never finish (or ready) its replacement.
+    private var generation = 0
     // Identity of the item installed by prepareToPlay/replace. prepareToPlay
     // must be idempotent for the same URL+headers: some HLS master URLs are
     // single-use (a second fetch fails 403 session_duplicated), and callers
@@ -86,25 +90,55 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     public init(io: Either<URL, AVAsset>, options: KSOptions) {
         self.io = io
         self.options = options
+        // Live streams: start as soon as data arrives instead of waiting
+        // for AVPlayer's stall-minimising buffer target.
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.actionAtItemEnd = .pause
         avView.playerLayer.player = player
+    }
+    deinit {
+        statusObservation?.invalidate()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
     }
     open func createPlayerItem() async throws -> AVPlayerItem {
         makePlayerItem()
     }
     func makePlayerItem() -> AVPlayerItem {
+        let item: AVPlayerItem
         switch io {
         case .left(let url):
-            // Host sets both "User-Agent" (options.userAgent) and
-            // "user-agent" (requestOptions); dedupe case-insensitively so
-            // AVURLAsset never sees duplicate header fields.
-            var seen = Set<String>()
-            let headers = options.headers.filter { seen.insert($0.key.lowercased()).inserted }
-            if headers.isEmpty { return AVPlayerItem(url: url) }
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-            return AVPlayerItem(asset: asset)
+            // Plugins hand over browser-style headers. AVFoundation must
+            // not see duplicate fields (host sets both "User-Agent" and
+            // "user-agent") nor fetch-metadata headers a browser would
+            // generate itself; some CDNs reject those from a native player.
+            var headers: [String: String] = [:]
+            for (key, value) in options.headers {
+                let lower = key.lowercased()
+                if lower.hasPrefix("sec-fetch-") || lower == "host"
+                    || lower == "content-length" || lower == "connection" { continue }
+                if headers.keys.contains(where: { $0.lowercased() == lower }) { continue }
+                headers[key] = value
+            }
+            if let userAgent = options.userAgent {
+                headers = headers.filter { $0.key.lowercased() != "user-agent" }
+                headers["User-Agent"] = userAgent
+            }
+            if headers.isEmpty {
+                item = AVPlayerItem(url: url)
+            } else {
+                let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+                item = AVPlayerItem(asset: asset)
+            }
         case .right(let asset):
-            return AVPlayerItem(asset: asset)
+            item = AVPlayerItem(asset: asset)
         }
+        // Keep a live item loading while paused (prepare-then-play and
+        // background/foreground cycles otherwise cancel the load and the
+        // item fails with "Operation Stopped").
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        item.preferredForwardBufferDuration = options.preferredForwardBufferDuration
+        return item
     }
     private var currentURL: URL? {
         if case .left(let url) = io { return url }
@@ -124,9 +158,9 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         }
         loadState = .playable
         error = nil
+        if options.isAutoPlay { play() }
         delegate?.changeLoadState(player: self)
         delegate?.readyToPlay(player: self)
-        if options.isAutoPlay { play() }
     }
     open func seek(time: TimeInterval,
                    completion: @escaping @Sendable (Bool) -> Void) {
@@ -155,7 +189,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     open func bytesRead() -> Int64 { 0 }
     open func infos() -> [any SubtitleInfo] { [] }
     public var subtitleDataSource: (any ConstantSubtitleDataSource)? { self }
-    public var isPlaying: Bool { playbackState == .playing }
+    public var isPlaying: Bool { player.timeControlStatus == .playing }
     public var seekable: Bool { duration > 0 }
     public var currentPlaybackTime: TimeInterval {
         get { player.currentTime().seconds }
@@ -184,9 +218,13 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         install(item: makePlayerItem())
     }
     private func install(item: AVPlayerItem) {
+        generation &+= 1
+        let token = generation
         statusObservation?.invalidate()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         readyNotifiedItem = nil
         error = nil
         loadState = .loading
@@ -195,35 +233,77 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         player.replaceCurrentItem(with: item)
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.player.currentItem === item else { return }
+                guard let self, self.generation == token,
+                      self.player.currentItem === item else { return }
                 if item.status == .readyToPlay {
                     self.readyToPlay()
                 } else if item.status == .failed {
-                    self.error = item.error
+                    let failure = item.error
+                    // Our own stop/replace cancels the load; that is not a
+                    // playback failure and must not surface as one.
+                    if let failure, Self.isCancellation(failure) {
+                        self.loadState = .idle
+                        return
+                    }
+                    let reported = Self.reportedError(failure, item: item)
+                    self.error = reported
                     self.loadState = .stalled
                     self.delegate?.changeLoadState(player: self)
-                    self.delegate?.finish(player: self, error: item.error)
+                    self.delegate?.finish(player: self, error: reported)
                 }
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token,
+                      self.player.currentItem === item else { return }
+                self.playbackState = .finished
+                self.delegate?.reachEndOfStream(player: self)
+                self.delegate?.finish(player: self, error: nil)
             }
         }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: options.playbackTimeInterval, preferredTimescale: 600),
             queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.generation == token else { return }
                 self.delegate?.changePlaybackTime(player: self, time: time.seconds)
             }
         }
+    }
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if let error = error as? AVError, error.code == .operationCancelled { return true }
+        if let error = error as? URLError, error.code == .cancelled { return true }
+        return error is CancellationError
+    }
+    /// "Operation Stopped" alone is undiagnosable on a phone screenshot;
+    /// carry the AVFoundation code and last HTTP status from the error log.
+    private static func reportedError(_ error: (any Error)?, item: AVPlayerItem) -> any Error {
+        let base = error ?? NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)
+        let nsError = base as NSError
+        var detail = "\(nsError.domain) \(nsError.code)"
+        if let event = item.errorLog()?.events.last, event.errorStatusCode != 0 {
+            detail += ", HTTP \(event.errorStatusCode)"
+        }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: [
+            NSLocalizedDescriptionKey: "\(nsError.localizedDescription) [\(detail)]",
+            NSUnderlyingErrorKey: base,
+        ])
     }
     public func pause() {
         player.pause()
         playbackState = .paused
     }
     public func stop() {
+        generation &+= 1
         statusObservation?.invalidate()
         statusObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         preparedURL = nil
         preparedHeaders = [:]
         readyNotifiedItem = nil
@@ -256,6 +336,10 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     }
     public func replaceCurrentItem(playerItem: AVPlayerItem?) {
         if let playerItem {
+            if player.currentItem === playerItem, playerItem.status != .failed {
+                if playerItem.status == .readyToPlay { readyToPlay() }
+                return
+            }
             install(item: playerItem)
         } else {
             stop()
@@ -281,7 +365,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
 
 #if canImport(UIKit)
 public final class KSAVPlayerView: UIView {
-    public let player = AVQueuePlayer()
+    public let player = AVPlayer()
     public var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     public override class var layerClass: AnyClass { AVPlayerLayer.self }
     public override init(frame: CGRect) {

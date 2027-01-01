@@ -57,12 +57,25 @@ extension KSVideoPlayer: UIViewRepresentable {
         context.coordinator.makeView(url: url, options: options)
     }
     public func updateUIView(_ view: UIView, context: Context) {
-        coordinator.playerLayer?.updateUIView(view)
-        if context.coordinator.playerLayer?.url != url {
-            _ = context.coordinator.makeView(url: url, options: options)
+        let coordinator = context.coordinator
+        coordinator.mountedView = view
+        if coordinator.playerLayer == nil || coordinator.playerLayer?.url != url {
+            // makeView builds its own container; embed the (possibly new)
+            // layer into SwiftUI's actual view or the surface stays black
+            // with the retired player's view.
+            _ = coordinator.makeView(url: url, options: options)
+            coordinator.mountedView = view
         }
+        coordinator.playerLayer?.updateUIView(view)
     }
     public static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        // SwiftUI can mount the replacement surface (same shared
+        // coordinator) before dismantling the old one during layout/branch
+        // changes. Dismantling the stale view must not stop the player the
+        // new surface is already showing — that cancelled the load and the
+        // remount then refetched the stream (single-use HLS masters fail
+        // that second fetch: "Operation Stopped").
+        guard coordinator.mountedView === view || coordinator.mountedView == nil else { return }
         coordinator.resetPlayer()
     }
 }
@@ -90,9 +103,11 @@ extension KSVideoPlayer {
             didSet { if isMaskShow != oldValue { mask(show: isMaskShow) } }
         }
         public var timemodel = ControllerTimeModel()
+        public weak var mountedView: UIView?
         public var playerLayer: KSPlayerLayer? {
             didSet {
-                guard let oldValue, !oldValue.isPictureInPictureActive else { return }
+                guard let oldValue, oldValue !== playerLayer,
+                      !oldValue.isPictureInPictureActive else { return }
                 oldValue.delegate = nil
                 oldValue.stop()
             }
@@ -119,14 +134,22 @@ extension KSVideoPlayer {
                 } else if options.isAutoPlay, playerLayer.state == .initialized {
                     // Same URL but never prepared (e.g. layer created before
                     // options were applied): kick playback instead of
-                    // leaving the connecting cover up.
+                    // leaving the connecting cover up. Preparing/buffering/
+                    // paused states are left alone: repreparing would
+                    // refetch the stream.
                     playerLayer.prepareToPlay()
                 }
-                return playerLayer.makeUIView()
+                state = playerLayer.state
+                let view = playerLayer.makeUIView()
+                mountedView = view
+                return view
             }
             let layer = KSOptions.playerLayerType.init(url: url, options: options, delegate: self)
             playerLayer = layer
-            return layer.makeUIView()
+            state = layer.state
+            let view = layer.makeUIView()
+            mountedView = view
+            return view
         }
         public func resetPlayer() {
             onStateChanged = nil
@@ -135,7 +158,9 @@ extension KSVideoPlayer {
             onBufferChanged = nil
             delayHide?.cancel()
             delayHide = nil
+            mountedView = nil
             playerLayer = nil
+            state = .initialized
         }
         public func skip(interval: Int) {
             if let playerLayer {
