@@ -7,7 +7,7 @@ import UIKit
 #if canImport(VLCKit)
 import VLCKit
 
-/// Real VLC engine (VLCKit / libvlc). Unlike AVPlayer it decodes FLV,
+/// Real VLC engine (VLCKit / libvlc, official SPM binary). Unlike AVPlayer it decodes FLV,
 /// RTMP-style live containers and AV1/Opus renditions, so plugin lines
 /// that are FLV-only play here. HLS still goes through the loopback
 /// proxy so plugin request headers are honoured (libvlc only accepts
