@@ -79,6 +79,10 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     private var preparedURL: URL?
     private var preparedHeaders: [String: String] = [:]
     private var readyNotifiedItem: ObjectIdentifier?
+    // Retained for the installed item's lifetime; AVURLAsset only weakly
+    // references its resource loader delegate.
+    private var resourceLoader: KSResourceLoader?
+    private var stoppedRetryCount = 0
 
     public required convenience init(url: URL, options: KSOptions,
                                                 formatContext: FormatContext?) {
@@ -124,7 +128,17 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
                 headers = headers.filter { $0.key.lowercased() != "user-agent" }
                 headers["User-Agent"] = userAgent
             }
-            if headers.isEmpty {
+            if KSResourceLoader.shouldProxy(url: url, isLive: options.isLive) {
+                // Live CDNs reject AVFoundation's own HTTP stack even with
+                // header fields set (-1008/-1102/-11850 on device while
+                // URLSession fetches the same URL fine). Fetch playlists
+                // and segments via URLSession through the resource loader.
+                let loader = KSResourceLoader(headers: headers)
+                resourceLoader = loader
+                let asset = AVURLAsset(url: loader.proxyURL(for: url))
+                asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+                item = AVPlayerItem(asset: asset)
+            } else if headers.isEmpty {
                 item = AVPlayerItem(url: url)
             } else {
                 let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -145,6 +159,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         return (player.currentItem?.asset as? AVURLAsset)?.url
     }
     open func readyToPlay() {
+        stoppedRetryCount = 0
         if let item = player.currentItem {
             let seconds = item.duration.seconds
             duration = seconds.isFinite ? seconds : 0
@@ -248,6 +263,21 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
                         self.loadState = .idle
                         return
                     }
+                    // -11850 Operation Stopped on the current item (surface
+                    // dismantle/remount races): reinstall once or twice
+                    // instead of landing on the error page. The resource
+                    // cache keeps single-use masters from being refetched.
+                    if let failure, Self.isOperationStopped(failure),
+                       self.stoppedRetryCount < 2 {
+                        self.stoppedRetryCount += 1
+                        let retryToken = self.generation
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                            guard let self, self.generation == retryToken,
+                                  self.player.currentItem === item else { return }
+                            self.install(item: self.makePlayerItem())
+                        }
+                        return
+                    }
                     let reported = Self.reportedError(failure, item: item)
                     self.error = reported
                     self.loadState = .stalled
@@ -281,6 +311,11 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         if let error = error as? URLError, error.code == .cancelled { return true }
         return error is CancellationError
     }
+    private static func isOperationStopped(_ error: any Error) -> Bool {
+        if let error = error as? AVError, error.code == .operationStopped { return true }
+        let nsError = error as NSError
+        return nsError.domain == AVFoundationErrorDomain && nsError.code == -11850
+    }
     /// "Operation Stopped" alone is undiagnosable on a phone screenshot;
     /// carry the AVFoundation code and last HTTP status from the error log.
     private static func reportedError(_ error: (any Error)?, item: AVPlayerItem) -> any Error {
@@ -309,6 +344,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         endObserver = nil
         preparedURL = nil
         preparedHeaders = [:]
+        stoppedRetryCount = 0
         readyNotifiedItem = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
