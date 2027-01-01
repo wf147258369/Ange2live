@@ -578,10 +578,11 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 180
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
         let session = URLSession(configuration: config, delegate: self,
-                                 delegateQueue: OperationQueue())
-        session.delegateQueue.maxConcurrentOperationCount = 1
-        session.delegateQueue.underlyingQueue = queue
+                                 delegateQueue: delegateQueue)
         self.session = session
         begin()
     }
@@ -631,6 +632,7 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard dataTask === task else { completionHandler(.cancel); return }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         if status >= 500, attempt == 0, !sentHeaders {
@@ -679,7 +681,7 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard sentHeaders, !finished, !headOnly else { return }
+        guard dataTask === task, sentHeaders, !finished, !headOnly else { return }
         var chunk = data
         if skipBytes > 0 {
             if chunk.count <= skipBytes {
@@ -707,8 +709,10 @@ final class KSStreamForwarder: NSObject, URLSessionDataDelegate, @unchecked Send
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
+    func urlSession(_ session: URLSession, task completedTask: URLSessionTask,
                     didCompleteWithError error: (any Error)?) {
+        // A retried attempt's cancelled task must not fail its replacement.
+        guard completedTask === task else { return }
         if let error, !sentHeaders, attempt == 0,
            (error as? URLError)?.code != .cancelled {
             attempt += 1
