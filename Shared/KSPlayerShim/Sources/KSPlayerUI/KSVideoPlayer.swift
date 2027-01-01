@@ -116,6 +116,11 @@ extension KSVideoPlayer {
                 playerLayer.delegate = self
                 if playerLayer.url != url {
                     playerLayer.set(url: url, options: options)
+                } else if options.isAutoPlay, playerLayer.state == .initialized {
+                    // Same URL but never prepared (e.g. layer created before
+                    // options were applied): kick playback instead of
+                    // leaving the connecting cover up.
+                    playerLayer.prepareToPlay()
                 }
                 return playerLayer.makeUIView()
             }
