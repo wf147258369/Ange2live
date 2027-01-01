@@ -449,6 +449,20 @@ final class KSResourceCache: @unchecked Sendable {
                              session: session, attempt: 1)
                 return
             }
+            if (status == 403 || status == 429), attempt == 0 {
+                // CB llhls sessions/tokens expire mid-play and the
+                // playlist fetch 403s while the room is still live.
+                // Evict cached playlists and retry once after a beat;
+                // if the master itself is spent (session_duplicated)
+                // the player/host recovery re-resolves a fresh master
+                // instead of landing on the error page.
+                self.evictPlaylists()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.perform(url: url, token: token, port: port, headers: headers,
+                                  session: session, attempt: 1)
+                }
+                return
+            }
             let result: Result<Entry, Error>
             if let error {
                 KSLocalProxy.recordFailure("proxy playlist fetch failed: \((error as NSError).domain) \((error as NSError).code)")
