@@ -135,8 +135,13 @@ extension KSPictureInPictureProtocol {
 }
 
 @MainActor open class KSPictureInPictureController: AVPictureInPictureController, KSPictureInPictureProtocol {
-    public required override init(contentSource: AVPictureInPictureController.ContentSource) {
-        super.init(contentSource: contentSource)
+    // AVPictureInPictureController exposes no designated initializer to Swift
+    // (both inits import as convenience), so a designated override is rejected:
+    // "initializer does not override a designated initializer". Delegate across
+    // to the inherited designated init and assign the content source.
+    public required override convenience init(contentSource: AVPictureInPictureController.ContentSource) {
+        self.init()
+        self.contentSource = contentSource
     }
     public required override convenience init?(playerLayer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
