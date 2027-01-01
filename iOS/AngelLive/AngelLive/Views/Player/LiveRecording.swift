@@ -65,12 +65,15 @@ final class LiveRecorder: ObservableObject {
         bytes = 0
         seconds = 0
         started = Date()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let s = self.started else { return }
+                self.objectWillChange.send()
                 self.seconds = Int(Date().timeIntervalSince(s))
             }
         }
+        RunLoop.main.add(tick, forMode: .common)
+        timer = tick
         // 后台继续录：Info.plist 已有 audio 后台模式，再申请后台任务时间
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -106,6 +109,7 @@ final class LiveRecorder: ObservableObject {
 
     private func addBytes(_ count: Int64, generation gen: Int) {
         guard gen == generation else { return }
+        objectWillChange.send()
         bytes += count
     }
 
@@ -183,7 +187,16 @@ final class LiveRecorder: ObservableObject {
         var written: Int64 = 0
         func write(_ data: Data) async {
             guard !data.isEmpty else { return }
-            try? handle.write(contentsOf: data)
+            var offset = 0
+            while offset < data.count {
+                let end = min(offset + 524_288, data.count)
+                do {
+                    try handle.write(contentsOf: data.subdata(in: offset..<end))
+                } catch {
+                    return
+                }
+                offset = end
+            }
             written += Int64(data.count)
             await addBytes(Int64(data.count), generation: gen)
         }
@@ -384,13 +397,13 @@ final class LiveRecorder: ObservableObject {
                 if Task.isCancelled { return }
                 let key = u.absoluteString + (range ?? "")
                 if doneSet.contains(key) { continue }
-                doneSet.insert(key)
-                doneOrder.append(key)
-                if doneOrder.count > 4000 {
-                    for old in doneOrder.prefix(2000) { doneSet.remove(old) }
-                    doneOrder.removeFirst(2000)
-                }
                 if let seg = try? await get(u, headers: headers, userAgent: nil, range: range) {
+                    doneSet.insert(key)
+                    doneOrder.append(key)
+                    if doneOrder.count > 4000 {
+                        for old in doneOrder.prefix(2000) { doneSet.remove(old) }
+                        doneOrder.removeFirst(2000)
+                    }
                     await write(seg)
                     gotAny = true
                 }
@@ -429,16 +442,18 @@ struct LiveRecordingBadge: View {
     var body: some View {
         Group {
             if recorder.isRecording {
-                HStack(spacing: 5) {
-                    Circle().fill(.red).frame(width: 8, height: 8)
-                        .opacity(blink ? 0.35 : 1)
+                HStack(spacing: 7) {
+                    Circle().fill(.white).frame(width: 12, height: 12)
+                        .opacity(blink ? 0.25 : 1)
                     Text("录制中 \(recorder.statusText)")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
                         .monospacedDigit()
                 }
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.red.opacity(0.92), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                 .onAppear {
                     withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
                 }
