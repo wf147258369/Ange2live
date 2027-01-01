@@ -138,8 +138,9 @@ extension KSPictureInPictureProtocol {
     public required override init(contentSource: AVPictureInPictureController.ContentSource) {
         super.init(contentSource: contentSource)
     }
-    public required override init?(playerLayer: AVPlayerLayer) {
-        super.init(playerLayer: playerLayer)
+    public required override convenience init?(playerLayer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
+        self.init(contentSource: AVPictureInPictureController.ContentSource(playerLayer: playerLayer))
     }
     public func start(layer: KSComplexPlayerLayer) { startPictureInPicture() }
     open func didStart(layer: KSComplexPlayerLayer) {}
