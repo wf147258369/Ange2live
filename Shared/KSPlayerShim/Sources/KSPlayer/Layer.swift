@@ -23,7 +23,7 @@ extension KSPlayerLayerDelegate {
     public func playerDidClear(layer: KSPlayerLayer) {}
 }
 
-@MainActor @objc open class KSPlayerLayer: NSObject, @preconcurrency MediaPlayerDelegate {
+@MainActor @objc open class KSPlayerLayer: NSObject, ObservableObject, @preconcurrency MediaPlayerDelegate {
     public weak var delegate: (any KSPlayerLayerDelegate)?
     @Published public var bufferingProgress: UInt8 = 0
     @Published public var loopCount: Int = 0
