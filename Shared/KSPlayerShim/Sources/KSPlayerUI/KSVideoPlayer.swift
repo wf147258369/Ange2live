@@ -15,11 +15,15 @@ public struct KSVideoPlayer {
         self.options = options
     }
     public init(playerLayer: KSPlayerLayer) {
-        self.init(coordinator: Coordinator(playerLayer: playerLayer),
-                  url: playerLayer.url, options: playerLayer.options)
+        // Coordinator/KSPlayerLayer are @MainActor; callers construct this
+        // on the main thread (SwiftUI body), so assume isolation.
+        let parts = MainActor.assumeIsolated {
+            (Coordinator(playerLayer: playerLayer), playerLayer.url, playerLayer.options)
+        }
+        self.init(coordinator: parts.0, url: parts.1, options: parts.2)
     }
     public init?(coordinator: Coordinator) {
-        guard let playerLayer = coordinator.playerLayer else { return nil }
+        guard let playerLayer = MainActor.assumeIsolated({ coordinator.playerLayer }) else { return nil }
         self.init(playerLayer: playerLayer)
     }
 }
@@ -30,19 +34,19 @@ extension KSVideoPlayer: Equatable {
 }
 extension KSVideoPlayer {
     public func onBufferChanged(_ handler: @escaping (Int, TimeInterval) -> Void) -> Self {
-        coordinator.onBufferChanged = handler
+        MainActor.assumeIsolated { coordinator.onBufferChanged = handler }
         return self
     }
     public func onFinish(_ handler: @escaping (KSPlayerLayer, Error?) -> Void) -> Self {
-        coordinator.onFinish = handler
+        MainActor.assumeIsolated { coordinator.onFinish = handler }
         return self
     }
     public func onPlay(_ handler: @escaping (TimeInterval, TimeInterval) -> Void) -> Self {
-        coordinator.onPlay = handler
+        MainActor.assumeIsolated { coordinator.onPlay = handler }
         return self
     }
     public func onStateChanged(_ handler: @escaping (KSPlayerLayer, KSPlayerState) -> Void) -> Self {
-        coordinator.onStateChanged = handler
+        MainActor.assumeIsolated { coordinator.onStateChanged = handler }
         return self
     }
 }
