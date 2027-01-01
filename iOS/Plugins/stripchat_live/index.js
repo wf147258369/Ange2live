@@ -13,6 +13,7 @@
   var RESERVED = { "zh": true, "stream": true, "api": true, "login": true, "signup": true, "tags": true, "female-cams": true, "male-cams": true, "couple-cams": true, "trans-cams": true };
 
   function asObject(v) { return v && typeof v === "object" ? v : {}; }
+  var danmakuSessions = {};
   function asString(v) {
     if (typeof v === "string") return v;
     if (typeof v === "number" && isFinite(v)) return String(v);
@@ -438,8 +439,95 @@
       return { valid: !!s.loggedIn, loggedIn: !!s.loggedIn, status: s.status, message: s.message };
     },
 
-    async getDanmaku() {
-      return { args: {}, headers: null };
+    async getDanmaku(payload) {
+      var p = asObject(payload);
+      var roomId = firstNonEmpty([p.roomId, p.userId, p.id]);
+      if (!roomId || !validName(roomId)) return { args: {}, headers: null };
+      var sn = "";
+      try {
+        var all = await fetchStreams(6, 0);
+        for (var i = 0; i < all.length; i += 1) {
+          if (all[i].name.toLowerCase() === roomId.toLowerCase()) {
+            var m = /[?&]sn=(\d+)/.exec(all[i].m3u8 || "") || /thumbs\/\d+\/(\d+)/.exec(all[i].thumb || "");
+            if (m) sn = m[1];
+            break;
+          }
+        }
+      } catch (e) {}
+      if (!sn) return { args: {}, headers: null };
+      return {
+        args: { modelId: sn, roomId: roomId },
+        headers: {
+          "User-Agent": UA,
+          "Accept": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          "Referer": "https://stripchat.com/" + roomId
+        },
+        transport: {
+          kind: "http_polling",
+          url: "https://stripchat.com/api/front/v2/models/" + sn + "/chat",
+          polling: { method: "GET", intervalMs: 4000, sendOnConnect: true }
+        },
+        runtime: { driver: "plugin_js_v1", protocolId: "stripchat_chat_poll", protocolVersion: "1" }
+      };
+    },
+
+    async createDanmakuSession(payload) {
+      var p = asObject(payload);
+      var cid = asString(p.connectionId);
+      danmakuSessions[cid] = { lastId: 0, primed: false };
+      return { ok: true, timer: { mode: "polling", intervalMs: 4000 },
+        poll: { method: "GET" } };
+    },
+
+    async onDanmakuOpen() {
+      return { ok: true, timer: { mode: "polling", intervalMs: 4000 } };
+    },
+
+    async onDanmakuTick() {
+      return { ok: true, timer: { mode: "polling", intervalMs: 4000 },
+        poll: { method: "GET" } };
+    },
+
+    async onDanmakuFrame(payload) {
+      var p = asObject(payload);
+      var cid = asString(p.connectionId);
+      var sess = danmakuSessions[cid] || (danmakuSessions[cid] = { lastId: 0, primed: false });
+      var messages = [];
+      try {
+        var json = JSON.parse(asString(p.text));
+        var list = (json && json.messages) || [];
+        var fresh = [];
+        for (var i = 0; i < list.length; i += 1) {
+          var item = list[i] || {};
+          var id = Number(item.id || 0);
+          if (id > sess.lastId) fresh.push(item);
+          if (id > sess.lastId) sess.lastId = id;
+        }
+        if (!sess.primed) { fresh = fresh.slice(-15); sess.primed = true; }
+        for (var j = 0; j < fresh.length; j += 1) {
+          var it = fresh[j];
+          var details = asObject(it.details);
+          var user = asObject(it.userData);
+          var nick = asString(user.username).trim() || "观众";
+          var body = asString(details.body).trim();
+          var text = "";
+          if (it.type === "text" && body) text = body;
+          else if (it.type === "tip") text = "打赏了 " + asString(details.amount) + " 代币" + (body ? "：" + body : "");
+          else if (it.type === "lovense") continue;
+          else if (body) text = body;
+          else continue;
+          messages.push({ text: text, nickname: nick });
+        }
+      } catch (e) {}
+      return { ok: true, messages: messages,
+        timer: { mode: "polling", intervalMs: 4000 } };
+    },
+
+    async destroyDanmakuSession(payload) {
+      var p = asObject(payload);
+      delete danmakuSessions[asString(p.connectionId)];
+      return { ok: true, timer: { mode: "off" } };
     }
   };
 

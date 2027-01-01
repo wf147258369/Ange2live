@@ -1,10 +1,10 @@
 {
   "apiVersion": 1,
   "auth": {
-    "required": false,
     "credentialKinds": [
       "cookie"
     ],
+    "required": false,
     "supportsStatusCheck": true,
     "supportsValidation": true
   },
@@ -13,8 +13,7 @@
       "status": "available"
     },
     "danmaku": {
-      "reason": "暂未接入弹幕",
-      "status": "unavailable"
+      "status": "available"
     },
     "liveState": {
       "status": "available"
@@ -38,6 +37,7 @@
     }
   },
   "changelog": [
+    "1.0.13：接聊天弹幕，轮询 stripchat 官方 chat 接口，观众消息和打赏滚动显示",
     "1.0.2：加登录（可选），宿主网页登录后请求带平台 cookie",
     "1.0.1：播放加清晰度选择，原画+各档 variant",
     "1.0.0：初始版本，分类/房间列表/搜索/分享解析/HLS 播放，数据源 chaturbateme.com 接口"
@@ -50,6 +50,26 @@
   "liveTypes": [
     "custom_stripchat_live"
   ],
+  "loginFlow": {
+    "authSignalCookies": [
+      "session",
+      "sessionid",
+      "auth_token"
+    ],
+    "cookieDomains": [
+      ".stripchat.com"
+    ],
+    "kind": "webview",
+    "loginURL": "https://stripchat.com/login",
+    "requiredCookieHint": "网页登录",
+    "successCookieNames": [
+      "session",
+      "sessionid",
+      "auth_token"
+    ],
+    "successURLKeyword": "stripchat.com",
+    "websiteHost": "www.stripchat.com"
+  },
   "platformDescription": "Stripchat 直播，分类浏览、搜索与 HLS 播放",
   "pluginId": "stripchat_live",
   "preloadScripts": [],
@@ -65,25 +85,5 @@
       "chaturbateme"
     ]
   },
-  "version": "1.0.12",
-  "loginFlow": {
-    "kind": "webview",
-    "loginURL": "https://stripchat.com/login",
-    "cookieDomains": [
-      ".stripchat.com"
-    ],
-    "authSignalCookies": [
-      "session",
-      "sessionid",
-      "auth_token"
-    ],
-    "successCookieNames": [
-      "session",
-      "sessionid",
-      "auth_token"
-    ],
-    "successURLKeyword": "stripchat.com",
-    "requiredCookieHint": "网页登录",
-    "websiteHost": "www.stripchat.com"
-  }
+  "version": "1.0.13"
 }
