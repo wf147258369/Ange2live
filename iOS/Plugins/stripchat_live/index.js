@@ -378,8 +378,10 @@
         for (var i = 0; i < all.length; i += 1) {
           if (all[i].name.toLowerCase() === roomId.toLowerCase()) return { liveState: "1" };
         }
-        await extractM3u8(roomId);
-        return { liveState: "1" };
+        // Not in the live list = offline. The room-page fallback
+        // returned stale m3u8 URLs for ended streams, so favorites
+        // kept showing 正在直播 after the streamer went offline.
+        return { liveState: "0" };
       } catch (e) {
         return { liveState: "0" };
       }
