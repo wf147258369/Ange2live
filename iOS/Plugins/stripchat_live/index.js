@@ -4,11 +4,62 @@
   var LIVE_TYPE = "custom_stripchat_live";
   var BASE = "https://chaturbateme.com";
   var UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+  // Base sections always first; every tag in use across live rooms
+  // is aggregated and appended after them (see fetchAllTags). Tag
+  // category ids are "tag:<name>".
   var CATEGORIES = [
-    ["all", "全部"], ["zh", "中文"], ["female", "女性"], ["couple", "情侣"],
-    ["interactive-toys", "互动玩具"], ["lovense", "Lovense"],
-    ["squirt", "喷水"], ["sex-toys", "玩具"], ["topless", "露胸"], ["hd", "高清"]
+    ["all", "全部"], ["zh", "中文"], ["female", "女性"], ["male", "男性"],
+    ["couple", "情侣"], ["trans", "跨性别"]
   ];
+  var TAG_ZH = {
+    "asian": "亚洲", "chinese": "中国", "japanese": "日本", "korean": "韩国",
+    "thai": "泰国", "vietnamese": "越南", "filipina": "菲律宾", "indian": "印度",
+    "latina": "拉丁", "latin": "拉丁", "ebony": "黑人", "white": "白人",
+    "arab": "阿拉伯", "middle-eastern": "中东", "russian": "俄罗斯",
+    "ukrainian": "乌克兰", "colombian": "哥伦比亚", "brazilian": "巴西",
+    "mexican": "墨西哥", "german": "德国", "french": "法国", "italian": "意大利",
+    "spanish": "西班牙", "british": "英国", "american": "美国", "canadian": "加拿大",
+    "romanian": "罗马尼亚", "venezuelan": "委内瑞拉", "kenyan": "肯尼亚",
+    "african": "非洲", "turkish": "土耳其", "persian": "波斯",
+    "young": "年轻", "teen": "少女", "milf": "熟女", "mature": "成熟",
+    "granny": "奶奶", "student": "学生", "new": "新人", "deluxe": "豪华",
+    "blonde": "金发", "brunettes": "棕发", "redhead": "红发", "black-hair": "黑发",
+    "hairy": "多毛", "shaven": "剃毛", "tattoos": "纹身", "glasses": "眼镜",
+    "petite": "娇小", "skinny": "瘦", "curvy": "曲线", "bbw": "丰满",
+    "chubbies": "微胖", "big-ass": "大屁股", "bubblebutt": "蜜桃臀",
+    "big-tits": "大胸", "small-tits": "小胸", "big-nipples": "大乳头",
+    "big-clit": "大阴蒂", "pregnant": "怀孕", "muscle": "肌肉",
+    "squirt": "喷水", "anal": "肛交", "blowjob": "口交", "deepthroat": "深喉",
+    "masturbation": "自慰", "fingering": "手指", "doggy-style": "狗式",
+    "cowgirl": "女上位", "69-position": "69式", "facesitting": "坐脸",
+    "foot-fetish": "恋足", "titty-fuck": "乳交", "handjob": "手活",
+    "fisting": "拳交", "double-penetration": "双插", "ass-to-mouth": "肛到口",
+    "spanking": "打屁股", "gagging": "干呕", "dirty-talk": "脏话",
+    "joi": "指令手活", "jerk-off-instruction": "指令手活", "orgasm": "高潮",
+    "ejaculation": "射精", "facial": "颜射", "swallow": "吞精",
+    "creampie": "内射", "cum": "精液", "pov": "第一视角",
+    "lovense": "Lovense", "interactive-toys": "互动玩具", "sex-toys": "玩具",
+    "dildo-or-vibrator": "假阳具/震动棒", "fuck-machine": "炮机",
+    "anal-toys": "肛门玩具", "nipple-toys": "乳头玩具", "strapon": "穿戴式",
+    "topless": "露胸", "nude": "裸体", "striptease": "脱衣舞",
+    "erotic-dance": "艳舞", "twerk": "电臀", "oil-show": "油秀",
+    "shower": "淋浴", "outdoor": "户外", "smoking": "抽烟",
+    "cosplay": "角色扮演", "roleplay": "角色扮演", "goth": "哥特",
+    "emo": "EMO", "tomboy": "假小子", "heels": "高跟鞋", "corset": "束腰",
+    "upskirt": "裙底", "camel-toe": "骆驼趾", "hd": "高清", "vr": "VR",
+    "mobile": "手机播", "cam2cam": "双向视频", "sexting": "私聊",
+    "ticket-and-group-shows": "购票秀", "recordable-privates": "可录私密",
+    "recordable-publics": "可录公开", "luxurious-privates": "豪华私密",
+    "middle-priced-privates": "中价私密", "lesbian": "女同", "gay": "男同",
+    "bisexual": "双性", "trans": "跨性别", "femboy": "伪娘",
+    "bdsm": "BDSM", "humiliation": "羞辱", "kissing": "接吻",
+    "swingers": "换妻", "group": "群交", "threesome": "三人",
+    "big-cock": "大鸡巴", "small-cock": "小鸡巴", "cock-rating": "评鸡巴",
+    "hairy-armpits": "腋毛", "mustache": "胡子", "beardy": "络腮胡",
+    "shy": "害羞", "cute": "可爱", "glamour": "魅力", "pump": "泵",
+    "power-bottom": "强受", "studs": "种马", "daddy": "爸爸", "mommy": "妈妈"
+  };
+  var tagCache = null; // { at: ms, tags: [{name, rooms}] }
   var ALLOWED = { "stripchat.com": true, "www.stripchat.com": true, "chaturbateme.com": true, "www.chaturbateme.com": true };
   var RESERVED = { "zh": true, "stream": true, "api": true, "login": true, "signup": true, "tags": true, "female-cams": true, "male-cams": true, "couple-cams": true, "trans-cams": true };
 
@@ -110,12 +161,12 @@
     return asString(resp && (resp.bodyText || resp.body || ""));
   }
 
-  async function fetchStreams(pages, startOffset) {
+  async function fetchStreams(pages, startOffset, extraQuery) {
     var out = [];
     var seen = {};
     for (var i = 0; i < pages; i += 1) {
       var offset = startOffset + i * 100;
-      var text = await requestText("streams_list", BASE + "/api/streams?offset=" + offset + "&limit=100", "application/json");
+      var text = await requestText("streams_list", BASE + "/api/streams?platform=stripchat&offset=" + offset + "&limit=100" + (extraQuery || ""), "application/json");
       var json;
       try { json = JSON.parse(text); } catch (e) {
         raiseError("PARSE", "平台返回数据无法解析", { api: "streams_list" });
@@ -183,6 +234,48 @@
     if (r.category === cateId) return true;
     for (var i = 0; i < r.tags.length; i += 1) if (r.tags[i] === cateId) return true;
     return false;
+  }
+
+  function tagTitle(t) {
+    var zh = TAG_ZH[t.name];
+    var label = zh ? "#" + t.name + " " + zh : "#" + t.name;
+    return t.rooms ? label + " (" + t.rooms + ")" : label;
+  }
+
+  // Every tag in use: ST rooms each carry their full category tag
+  // set, so aggregating 2000 live rooms (20 pages, batches of 5)
+  // surfaces the whole live tag vocabulary with room counts.
+  // Cached 10 minutes so reopening categories is instant.
+  async function fetchAllTags() {
+    if (tagCache && Date.now() - tagCache.at < 600000) return tagCache.tags;
+    var counts = {};
+    for (var p = 0; p < 20; p += 5) {
+      var batch = [];
+      for (var q = p; q < p + 5; q += 1) {
+        batch.push(fetchStreams(1, q * 100).then(function (rooms) {
+          for (var i = 0; i < rooms.length; i += 1) {
+            var seen = {};
+            for (var j = 0; j < rooms[i].tags.length; j += 1) {
+              var t = rooms[i].tags[j];
+              if (!t || seen[t]) continue;
+              seen[t] = true;
+              counts[t] = (counts[t] || 0) + 1;
+            }
+          }
+        }).catch(function () {}));
+      }
+      await Promise.all(batch);
+    }
+    var skip = { girls: true, couples: true, men: true, trans: true };
+    var out = [];
+    var names = Object.keys(counts);
+    for (var i = 0; i < names.length; i += 1) {
+      if (skip[names[i]]) continue;
+      out.push({ name: names[i], rooms: counts[names[i]] });
+    }
+    out.sort(function (a, b) { return b.rooms - a.rooms; });
+    if (out.length) tagCache = { at: Date.now(), tags: out };
+    return out;
   }
 
   async function extractM3u8(roomId) {
@@ -328,6 +421,11 @@
       for (var i = 0; i < CATEGORIES.length; i += 1) {
         sub.push({ id: CATEGORIES[i][0], parentId: "all", title: CATEGORIES[i][1], icon: "", biz: "" });
       }
+      var tags = [];
+      try { tags = await fetchAllTags(); } catch (e) { tags = []; }
+      for (var j = 0; j < tags.length; j += 1) {
+        sub.push({ id: "tag:" + tags[j].name, parentId: "all", title: tagTitle(tags[j]), icon: "", biz: "" });
+      }
       return [{ id: "all", title: "ST直播", icon: "", biz: "", subList: sub }];
     },
 
@@ -336,14 +434,15 @@
       var cateId = asString(p.id).trim() || "all";
       var page = positiveInt(p.page, 1, 100);
       var pageSize = positiveInt(p.pageSize, 20, 100);
-      var all;
-      if (cateId === "all") {
-        all = await fetchStreams(2, (page - 1) * 100);
-        return all.slice(0, pageSize).map(toLiveModel);
-      }
-      all = await fetchStreams(cateId === "zh" ? 10 : 6, (page - 1) * 200);
-      var found = all.filter(function (r) { return matchesCategory(r, cateId); });
-      return found.slice(0, pageSize).map(toLiveModel);
+      // Server-side tag/category filter: a tag page pulls its own
+      // rooms directly instead of filtering the first few hundred.
+      var extra = "";
+      if (cateId === "zh") extra = "&tag=chinese";
+      else if (cateId === "female" || cateId === "male" || cateId === "couple" || cateId === "trans") extra = "&category=" + cateId;
+      else if (cateId.indexOf("tag:") === 0) extra = "&tag=" + encodeURIComponent(cateId.slice(4));
+      else if (cateId !== "all") extra = "&tag=" + encodeURIComponent(cateId); // legacy tag ids
+      var list = await fetchStreams(1, (page - 1) * pageSize, extra);
+      return list.slice(0, pageSize).map(toLiveModel);
     },
 
     async getRoomDetail(payload) {

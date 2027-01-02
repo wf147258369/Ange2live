@@ -38,6 +38,7 @@
     }
   },
   "changelog": [
+    "1.0.16：标签全部补全，官网标签表拉全部标签（约900个，带房间数），按标签/性别/新人走官网 room-list 服务端筛选，不再只在前600个里过滤",
     "1.0.15：收藏刷新走getRoomDetail，合成模型改已下播，不再假正在直播",
     "1.0.14：播放改 get_edge_hls_url_ajax 直提（token 绑本机，yt-dlp 同款）；删 chaturbateme 提取回退（token 绑对方服务器，本机必 403 claims_denied）；详情/状态不再预提 master 占单次会话",
     "1.0.13：修播放一直正在连接，插件不再预拉 master 清单（单次会话被占，播放器二次拉取 403 session_duplicated），原画 master 直交 AVPlayer 自适应",
@@ -69,7 +70,7 @@
       "chaturbateme"
     ]
   },
-  "version": "1.0.15",
+  "version": "1.0.16",
   "loginFlow": {
     "kind": "webview",
     "loginURL": "https://chaturbate.com/auth/login/",

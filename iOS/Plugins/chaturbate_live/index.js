@@ -5,11 +5,48 @@
   var BASE = "https://chaturbateme.com";
   var OFFICIAL = "https://chaturbate.com";
   var UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+  // Base sections always first; every live hashtag from the official
+  // tag table is appended after them (see fetchAllTags). Tag category
+  // ids are "tag:<name>" so they never collide with section ids.
   var CATEGORIES = [
     ["all", "全部"], ["female", "女性"], ["male", "男性"], ["couple", "情侣"],
-    ["trans", "跨性别"], ["asian", "亚洲"], ["bigboobs", "巨乳"],
-    ["lovense", "Lovense"], ["new", "新人"], ["milf", "熟女"]
+    ["trans", "跨性别"], ["new", "新人"]
   ];
+  var GENDER_OF = { female: "f", male: "m", couple: "c", trans: "t" };
+  var TAG_ZH = {
+    asian: "亚洲", bigboobs: "巨乳", milf: "熟女", lovense: "Lovense",
+    latina: "拉丁", ebony: "黑人", blonde: "金发", brunette: "棕发",
+    redhead: "红发", teen: "少女", mature: "成熟", bbw: "丰满",
+    petite: "娇小", skinny: "瘦", curvy: "曲线", pregnant: "怀孕",
+    lesbian: "女同", squirt: "喷水", anal: "肛交", feet: "脚",
+    tattoos: "纹身", hairy: "多毛", shaved: "剃毛", glasses: "眼镜",
+    cosplay: "角色扮演", gaming: "游戏", music: "音乐", dance: "跳舞",
+    smoking: "抽烟", shy: "害羞", cute: "可爱", bigass: "大屁股",
+    smalltits: "小胸", bigtits: "大胸", natural: "天然", piercing: "穿孔",
+    goth: "哥特", emo: "EMO", ahegao: "阿黑颜", deepthroat: "深喉",
+    blowjob: "口交", dildo: "假阳具", vibrator: "震动棒", oil: "油",
+    shower: "淋浴", outdoor: "户外", public: "公共", private: "私密",
+    indian: "印度", japanese: "日本", korean: "韩国", chinese: "中国",
+    thai: "泰国", filipina: "菲律宾", colombian: "哥伦比亚",
+    russian: "俄罗斯", ukrainian: "乌克兰", british: "英国",
+    american: "美国", german: "德国", french: "法国", italian: "意大利",
+    spanish: "西班牙", brazilian: "巴西", mexican: "墨西哥",
+    arab: "阿拉伯", turkish: "土耳其", persian: "波斯", israeli: "以色列",
+    "18": "18岁", "19": "19岁", young: "年轻", new: "新人",
+    fuckmachine: "炮机", controlher: "遥控", domi: "主导", submissive: "顺从",
+    bdsm: "BDSM", spank: "打屁股", choke: "掐脖", gagging: "干呕",
+    cumshow: "射精秀", pussy: "阴部", ass: "屁股", boobs: "胸",
+    naked: "裸体", topless: "上空", striptease: "脱衣舞", twerk: "电臀",
+    closeup: "特写", pov: "第一视角", roleplay: "角色扮演",
+    girlfriend: "女友", wife: "人妻", mommy: "妈妈", daddy: "爸爸",
+    couple: "情侣", threesome: "三人", group: "群交", gangbang: "轮奸",
+    interracial: "跨种族", bbc: "黑人巨根", white: "白人",
+    trans: "跨性别", shemale: "人妖", femboy: "伪娘", gay: "男同",
+    bi: "双性", straight: "直男", muscle: "肌肉", hairychest: "胸毛",
+    bigcock: "大鸡巴", smallcock: "小鸡巴", cum: "精液", facial: "颜射",
+    swallow: "吞精", creampie: "内射", breeding: "繁殖", impregnate: "怀孕"
+  };
+  var tagCache = null; // { at: ms, tags: [{name, rooms, img}] }
   var ALLOWED = { "chaturbate.com": true, "www.chaturbate.com": true, "chaturbateme.com": true, "www.chaturbateme.com": true };
   var RESERVED = { "zh": true, "stream": true, "api": true, "login": true, "signup": true, "tags": true, "female-cams": true, "male-cams": true, "couple-cams": true, "trans-cams": true };
 
@@ -110,12 +147,12 @@
     return asString(resp && (resp.bodyText || resp.body || ""));
   }
 
-  async function fetchStreams(pages, startOffset) {
+  async function fetchStreams(pages, startOffset, extraQuery) {
     var out = [];
     var seen = {};
     for (var i = 0; i < pages; i += 1) {
       var offset = startOffset + i * 100;
-      var text = await requestText("streams_list", BASE + "/api/streams?offset=" + offset + "&limit=100", "application/json");
+      var text = await requestText("streams_list", BASE + "/api/streams?platform=chaturbate&offset=" + offset + "&limit=100" + (extraQuery || ""), "application/json");
       var json;
       try { json = JSON.parse(text); } catch (e) {
         raiseError("PARSE", "平台返回数据无法解析", { api: "streams_list" });
@@ -182,6 +219,97 @@
     if (r.category === cateId) return true;
     for (var i = 0; i < r.tags.length; i += 1) if (r.tags[i] === cateId) return true;
     return false;
+  }
+
+  function tagTitle(t) {
+    var zh = TAG_ZH[t.name];
+    var label = zh ? "#" + t.name + " " + zh : "#" + t.name;
+    return t.rooms ? label + " (" + t.rooms + ")" : label;
+  }
+
+  // All live hashtags from the official tag table
+  // (/api/ts/hashtags/tag-table-data/, ~900 tags, limit=100/page).
+  // Falls back to the aggregator tag list (top 500) if the official
+  // endpoint is blocked, so categories never collapse to the old 10.
+  async function fetchAllTags() {
+    if (tagCache && Date.now() - tagCache.at < 600000) return tagCache.tags;
+    var tags = [];
+    try {
+      var firstText = await requestText("tag_table",
+        OFFICIAL + "/api/ts/hashtags/tag-table-data/?sort=-vc&limit=100&page=1",
+        "application/json", { "Referer": OFFICIAL + "/tags/" });
+      var first = JSON.parse(firstText);
+      var total = Number(first && first.total) || 0;
+      var collect = function (json) {
+        var list = (json && json.hashtags) || [];
+        for (var i = 0; i < list.length; i += 1) {
+          var name = asString(list[i].hashtag).trim().toLowerCase();
+          if (name) tags.push({ name: name, rooms: Number(list[i].room_count) || 0 });
+        }
+      };
+      collect(first);
+      var pages = Math.min(Math.ceil(total / 100), 20);
+      for (var p = 2; p <= pages; p += 4) {
+        var batch = [];
+        for (var q = p; q < p + 4 && q <= pages; q += 1) {
+          batch.push(requestText("tag_table",
+            OFFICIAL + "/api/ts/hashtags/tag-table-data/?sort=-vc&limit=100&page=" + q,
+            "application/json", { "Referer": OFFICIAL + "/tags/" })
+            .then(function (t) { try { collect(JSON.parse(t)); } catch (e) {} })
+            .catch(function () {}));
+        }
+        await Promise.all(batch);
+      }
+    } catch (e) { tags = []; }
+    if (tags.length < 50) {
+      try {
+        var fbText = await requestText("tags_fallback", BASE + "/api/tags?limit=1000", "application/json");
+        var fb = JSON.parse(fbText);
+        var fbList = (fb && fb.data && fb.data.tags) || [];
+        tags = [];
+        for (var i = 0; i < fbList.length; i += 1) {
+          var n = asString(fbList[i].name).trim().toLowerCase();
+          if (n) tags.push({ name: n, rooms: Number(fbList[i].count) || 0 });
+        }
+      } catch (e) { /* keep whatever we have */ }
+    }
+    var seen = {}, out = [];
+    tags.sort(function (a, b) { return b.rooms - a.rooms; });
+    for (var j = 0; j < tags.length; j += 1) {
+      if (seen[tags[j].name]) continue;
+      seen[tags[j].name] = true;
+      out.push(tags[j]);
+    }
+    if (out.length) tagCache = { at: Date.now(), tags: out };
+    return out;
+  }
+
+  // Rooms for a section/tag straight from the official room list
+  // (genders=/hashtags=/new_cams= server-side filters), so a tag
+  // page is never empty just because nobody in the first few
+  // hundred aggregated rooms carried it. Throws on failure; the
+  // caller falls back to the aggregator's tag/category filter.
+  async function fetchOfficialRooms(query, page, pageSize) {
+    var offset = (page - 1) * pageSize;
+    var text = await requestText("room_list",
+      OFFICIAL + "/api/ts/roomlist/room-list/?limit=" + pageSize + "&offset=" + offset + query,
+      "application/json", { "Referer": OFFICIAL + "/" });
+    var json = JSON.parse(text);
+    var rooms = (json && json.rooms) || [];
+    var out = [];
+    for (var i = 0; i < rooms.length; i += 1) {
+      var r = rooms[i] || {};
+      var name = asString(r.username).trim();
+      if (!validName(name)) continue;
+      out.push({
+        name: name,
+        title: asString(r.room_subject || r.subject).replace(/<[^>]*>/g, "").trim(),
+        category: "", viewers: Number(r.num_users) || 0,
+        thumb: asString(r.img), avatar: asString(r.img),
+        m3u8: "", tags: [], language: ""
+      });
+    }
+    return out;
   }
 
   function cleanHtml(html) {
@@ -370,6 +498,11 @@
       for (var i = 0; i < CATEGORIES.length; i += 1) {
         sub.push({ id: CATEGORIES[i][0], parentId: "all", title: CATEGORIES[i][1], icon: "", biz: "" });
       }
+      var tags = [];
+      try { tags = await fetchAllTags(); } catch (e) { tags = []; }
+      for (var j = 0; j < tags.length; j += 1) {
+        sub.push({ id: "tag:" + tags[j].name, parentId: "all", title: tagTitle(tags[j]), icon: "", biz: "" });
+      }
       return [{ id: "all", title: "CB直播", icon: "", biz: "", subList: sub }];
     },
 
@@ -378,14 +511,26 @@
       var cateId = asString(p.id).trim() || "all";
       var page = positiveInt(p.page, 1, 100);
       var pageSize = positiveInt(p.pageSize, 20, 100);
-      var all;
       if (cateId === "all") {
-        all = await fetchStreams(2, (page - 1) * 100);
+        var all = await fetchStreams(1, (page - 1) * pageSize);
         return all.slice(0, pageSize).map(toLiveModel);
       }
-      all = await fetchStreams(6, (page - 1) * 200);
-      var found = all.filter(function (r) { return matchesCategory(r, cateId); });
-      return found.slice(0, pageSize).map(toLiveModel);
+      var tag = cateId.indexOf("tag:") === 0 ? cateId.slice(4) : "";
+      if (!tag && !GENDER_OF[cateId] && cateId !== "new") tag = cateId; // legacy tag ids
+      var query = "";
+      if (GENDER_OF[cateId]) query = "&genders=" + GENDER_OF[cateId];
+      else if (cateId === "new") query = "&new_cams=true";
+      else if (tag) query = "&hashtags=" + encodeURIComponent(tag);
+      try {
+        var rooms = await fetchOfficialRooms(query, page, pageSize);
+        if (rooms.length) return rooms.map(toLiveModel);
+      } catch (e) { /* fall through to aggregator filter */ }
+      var extra = "";
+      if (GENDER_OF[cateId]) extra = "&category=" + cateId;
+      else if (cateId === "new") extra = "&tag=new";
+      else if (tag) extra = "&tag=" + encodeURIComponent(tag);
+      var list = await fetchStreams(1, (page - 1) * pageSize, extra);
+      return list.slice(0, pageSize).map(toLiveModel);
     },
 
     async getRoomDetail(payload) {
