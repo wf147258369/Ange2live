@@ -254,10 +254,15 @@ struct PlayerContentView: View {
                     layer.player.seek(time: layer.player.duration) { _ in }
                 }
                 layer.play()
+                let timeAtForeground = layer.player.currentPlaybackTime
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    if layer.url == viewModel.currentPlayURL, !layer.player.isPlaying {
-                        layer.play()
+                    guard layer.url == viewModel.currentPlayURL else { return }
+                    // 没播,或播着但时间没走(黑屏停住,PandaTV锁屏
+                    // 再开没画面):重装同一条流,不只补 play()。
+                    let advanced = layer.player.currentPlaybackTime > timeAtForeground + 0.5
+                    if !layer.player.isPlaying || !advanced {
+                        layer.reload()
                     }
                 }
             }

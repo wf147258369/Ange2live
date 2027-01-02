@@ -150,6 +150,15 @@ extension KSPlayerLayerDelegate {
         change(state: .paused)
     }
     public func reset() { stop() }
+    /// 回前台黑屏/停住时重装同一条流(代理缓存单次master,不重拉
+    /// 官网)。只 play() 救不回已失效的分片和黑掉的画面层。
+    open func reload() {
+        player.stop()
+        change(state: .preparing)
+        player.prepareToPlay()
+        scheduleLoadWatchdog()
+        if options.isAutoPlay { player.play() }
+    }
     open func stop() {
         loadWatchdogGeneration += 1
         player.stop()

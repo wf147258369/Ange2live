@@ -68,7 +68,11 @@ public enum KSPlayerSessionConfigurator {
                 case .vlc:
                     playerTypes = [KSVLCPlayer.self] + plan.playerKinds.map(playerType(for:))
                 case .system:
+                    // 系统引擎优先,但必须留 VLC 兜底:抖音/FC2 的
+                    // HEVC/FLV 线系统引擎有声音没画面,没兜底就
+                    // 一直黑屏(主人反馈)。失败/无画面才切。
                     playerTypes = [KSAVPlayer.self] + plan.playerKinds.map(playerType(for:))
+                        + [KSVLCPlayer.self]
                 }
             }
             var seen = Set<String>()

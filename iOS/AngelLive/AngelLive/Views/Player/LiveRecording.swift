@@ -1140,6 +1140,14 @@ struct LiveRecordingPlayer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer? = nil
     @State private var vlcPlayer: KSVLCPlayer? = nil
+    // 录像回放进度:以前 VLC 路径没有任何控制条,AVPlayer 路径
+    // 拼接文件时长不对进度条也不出(主人:没有进度条点击卡顿)。
+    // 统一自绘:播放/暂停+进度条+时间,拖动松手才 seek。
+    @State private var isPlaying = true
+    @State private var current: Double = 0
+    @State private var duration: Double = 0
+    @State private var scrubbing = false
+    @State private var scrubValue: Double = 0
     private var needsVLC: Bool {
         if ["flv", "ts"].contains(file.url.pathExtension.lowercased()) { return true }
         // Old recordings: TS/FLV data saved under .mp4 (抖音) --
@@ -1173,8 +1181,28 @@ struct LiveRecordingPlayer: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else if let player {
-                    VideoPlayer(player: player)
+                    RecordingAVView(player: player)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                controls
+            }
+        }
+        .task {
+            // 每0.5秒刷进度;时长取不到时用文件估算兜底显示。
+            while !Task.isCancelled {
+                if !scrubbing {
+                    if let vlcPlayer {
+                        current = vlcPlayer.currentPlaybackTime
+                        if vlcPlayer.duration > 0 { duration = vlcPlayer.duration }
+                        isPlaying = vlcPlayer.isPlaying
+                    } else if let player {
+                        current = player.currentTime().seconds
+                        if let d = player.currentItem?.duration.seconds,
+                           d.isFinite, d > 0 { duration = d }
+                        isPlaying = player.timeControlStatus == .playing
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
         .onAppear {
@@ -1199,6 +1227,79 @@ struct LiveRecordingPlayer: View {
             vlcPlayer?.stop()
             vlcPlayer = nil
         }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 12) {
+            Button {
+                if isPlaying {
+                    player?.pause(); vlcPlayer?.pause()
+                } else {
+                    player?.play(); vlcPlayer?.play()
+                }
+                isPlaying.toggle()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20)).frame(width: 36, height: 36)
+            }
+            Text(timeText(scrubbing ? scrubValue : current))
+                .font(.system(size: 12)).monospacedDigit()
+            Slider(
+                value: Binding(
+                    get: { scrubbing ? scrubValue : current },
+                    set: { scrubValue = $0 }),
+                in: 0...max(duration, 1),
+                onEditingChanged: { editing in
+                    scrubbing = editing
+                    if editing { scrubValue = current }
+                    else { seek(to: scrubValue) }
+                })
+            Text(timeText(duration))
+                .font(.system(size: 12)).monospacedDigit()
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color.black.opacity(0.85))
+    }
+
+    private func seek(to seconds: Double) {
+        current = seconds
+        if let vlcPlayer {
+            vlcPlayer.seek(time: seconds) { _ in }
+            if isPlaying { vlcPlayer.play() }
+        } else if let player {
+            // 容差seek:精确seek拼接fMP4会卡很久(点击卡顿)。
+            player.seek(
+                to: CMTime(seconds: seconds, preferredTimescale: 600),
+                toleranceBefore: CMTime(seconds: 1, preferredTimescale: 600),
+                toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600))
+            if isPlaying { player.play() }
+        }
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let t = Int(seconds)
+        return t >= 3600
+            ? String(format: "%d:%02d:%02d", t / 3600, t % 3600 / 60, t % 60)
+            : String(format: "%02d:%02d", t / 60, t % 60)
+    }
+}
+
+private struct RecordingAVView: UIViewRepresentable {
+    let player: AVPlayer
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .black
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        layer.frame = view.bounds
+        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        view.layer.addSublayer(layer)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        (view.layer.sublayers?.first as? AVPlayerLayer)?.player = player
     }
 }
 
