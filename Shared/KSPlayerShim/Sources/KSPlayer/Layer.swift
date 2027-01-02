@@ -52,6 +52,7 @@ extension KSPlayerLayerDelegate {
         }
     }
     private var triedEngineTypes: [ObjectIdentifier] = []
+    private var loadWatchdogGeneration = 0
     public private(set) var url: URL
     @Published public private(set) var state: KSPlayerState = .initialized
     public let subtitleModel = SubtitleModel()
@@ -150,6 +151,7 @@ extension KSPlayerLayerDelegate {
     }
     public func reset() { stop() }
     open func stop() {
+        loadWatchdogGeneration += 1
         player.stop()
         change(state: .initialized)
     }
@@ -176,9 +178,31 @@ extension KSPlayerLayerDelegate {
         }
         if state != .buffering { change(state: .preparing) }
         player.prepareToPlay()
+        scheduleLoadWatchdog()
+    }
+
+    /// 一直加载中 watchdog: some lines (抖音 HLS/HEVC via proxy) never
+    /// error and never become ready, so engine fallback never fires.
+    /// If nothing is ready in 15s, treat it as failure and advance
+    /// to the next engine (VLC) via finish().
+    private func scheduleLoadWatchdog() {
+        loadWatchdogGeneration += 1
+        let gen = loadWatchdogGeneration
+        let watchedPlayer = player
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, gen == self.loadWatchdogGeneration,
+                  ObjectIdentifier(watchedPlayer) == ObjectIdentifier(self.player),
+                  !self.player.isReadyToPlay,
+                  self.state == .preparing || self.state == .buffering
+            else { return }
+            self.finish(player: watchedPlayer, error: NSError(
+                domain: "KSPlayerLayer", code: -1001,
+                userInfo: [NSLocalizedDescriptionKey: "加载超时，切换播放引擎"]))
+        }
     }
     public func readyToPlay(player: some MediaPlayerProtocol) {
         guard isCurrent(player) else { return }
+        loadWatchdogGeneration += 1
         change(state: .readyToPlay)
     }
     open func changeLoadState(player: some MediaPlayerProtocol) {
