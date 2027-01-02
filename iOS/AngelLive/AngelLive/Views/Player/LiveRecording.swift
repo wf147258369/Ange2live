@@ -413,6 +413,22 @@ final class LiveRecorder: ObservableObject {
         }
         try? handle.close()
         if written == 0 { try? FileManager.default.removeItem(at: file) }
+        else { Self.renameByContent(file) }
+    }
+
+    /// HLS segments are usually MPEG-TS; concatenating them into a
+    /// file named .mp4 makes AVPlayer show no picture (抖音录制没画面).
+    /// Rename by sniffed content so playback picks the right engine.
+    private nonisolated static func renameByContent(_ file: URL) {
+        guard let head = try? FileHandle(forReadingFrom: file).read(upToCount: 564),
+              head.count >= 4 else { return }
+        let ext: String?
+        if head.starts(with: Data("FLV".utf8)) { ext = "flv" }
+        else if head[0] == 0x47, head.count > 376, head[188] == 0x47, head[376] == 0x47 { ext = "ts" }
+        else { ext = nil }
+        guard let ext, file.pathExtension.lowercased() != ext else { return }
+        let dest = file.deletingPathExtension().appendingPathExtension(ext)
+        try? FileManager.default.moveItem(at: file, to: dest)
     }
 
     private nonisolated func directStream(
@@ -866,7 +882,13 @@ struct LiveRecordingPlayer: View {
     @State private var player: AVPlayer? = nil
     @State private var vlcPlayer: KSVLCPlayer? = nil
     private var needsVLC: Bool {
-        ["flv", "ts"].contains(file.url.pathExtension.lowercased())
+        if ["flv", "ts"].contains(file.url.pathExtension.lowercased()) { return true }
+        // Old recordings: TS/FLV data saved under .mp4 (抖音) --
+        // AVPlayer gives black picture, VLC decodes it.
+        guard let head = try? FileHandle(forReadingFrom: file.url).read(upToCount: 564),
+              head.count >= 4 else { return false }
+        if head.starts(with: Data("FLV".utf8)) { return true }
+        return head[0] == 0x47 && head.count > 376 && head[188] == 0x47 && head[376] == 0x47
     }
 
     var body: some View {
@@ -889,6 +911,7 @@ struct LiveRecordingPlayer: View {
                 if needsVLC {
                     if let vlcPlayer {
                         VLCRecordingView(player: vlcPlayer)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else if let player {
                     VideoPlayer(player: player)
@@ -925,6 +948,7 @@ private struct VLCRecordingView: UIViewRepresentable {
     let player: KSVLCPlayer
     func makeUIView(context: Context) -> UIView {
         player.view.backgroundColor = .black
+        player.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return player.view
     }
     func updateUIView(_ view: UIView, context: Context) {}
