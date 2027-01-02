@@ -364,12 +364,18 @@
       var roomId = firstNonEmpty([p.roomId, p.userId, p.id]);
       if (!roomId) raiseError("INVALID_ARGS", "缺少房间号参数", { field: "roomId" });
       if (!validName(roomId)) raiseError("INVALID_ARGS", "房间号格式不对", { field: "roomId" });
+      // Direct room-page extract first: scanning 6 list pages
+      // sequentially kept low-ranked rooms on 正在连接 forever
+      // (xiaxia868: danmaku rolling, picture never connected).
       var url = "";
-      var all = await fetchStreams(6, 0);
-      for (var i = 0; i < all.length; i += 1) {
-        if (all[i].name.toLowerCase() === roomId.toLowerCase() && all[i].m3u8) { url = all[i].m3u8; break; }
+      try { url = await extractM3u8(roomId); } catch (e) { url = ""; }
+      if (!url) {
+        var all = await fetchStreams(6, 0);
+        for (var i = 0; i < all.length; i += 1) {
+          if (all[i].name.toLowerCase() === roomId.toLowerCase() && all[i].m3u8) { url = all[i].m3u8; break; }
+        }
       }
-      if (!url) url = await extractM3u8(roomId);
+      if (!url) raiseError("NOT_LIVE", "她没开播", { api: "playback", roomId: roomId });
       var headers = { "Referer": BASE + "/zh/stream/" + roomId };
       return [{ cdn: "默认线路", qualitys: await buildQualitys(roomId, url, headers) }];
     },
