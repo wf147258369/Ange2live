@@ -224,7 +224,7 @@ final class LiveRecorder: ObservableObject {
         timer?.invalidate()
         timer = nil
         if recordingName != nil, showMessage {
-            lastMessage = bytes > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了"
+            lastMessage = bytes > 0 ? "正在合并声音…" : "没录到画面，流可能被拦了"
         }
         recordingName = nil
         started = nil
@@ -432,10 +432,6 @@ final class LiveRecorder: ObservableObject {
                 }
             }
         }
-        if !Task.isCancelled {
-            await finish(generation: gen,
-                         message: written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
-        }
         try? handle.close()
         try? audioHandle?.close()
         if written == 0 {
@@ -457,6 +453,14 @@ final class LiveRecorder: ObservableObject {
             try? FileManager.default.removeItem(at: audioFile)
             Self.renameByContent(file)
         }
+        // 合并完才报录好,免得主人点开还没合并的无声文件。
+        await MainActor.run {
+            if self.lastMessage == "正在合并声音…" || !Task.isCancelled {
+                self.lastMessage = written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了"
+            }
+            self.finish(generation: gen,
+                        message: written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
+        }
     }
 
     /// Merge a separately recorded audio track into the video file
@@ -474,15 +478,15 @@ final class LiveRecorder: ObservableObject {
               let compAudio = composition.addMutableTrack(
                 withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
         else { return false }
-        let videoDuration = (try? await videoAsset.load(.duration)) ?? .zero
-        let audioDuration = (try? await audioAsset.load(.duration)) ?? .zero
-        let duration = CMTimeMinimum(videoDuration, audioDuration)
-        guard duration.seconds > 0 else { return false }
+        // 拼接fMP4的asset duration经常只有首段时长,按min截断会把
+        // 录像剪到几秒。用各轨自己的timeRange全长插入。
+        let videoRange = (try? await videoTrack.load(.timeRange)) ?? .zero
+        let audioRange = (try? await audioTrack.load(.timeRange)) ?? .zero
+        guard videoRange.duration.seconds > 0, audioRange.duration.seconds > 0
+        else { return false }
         do {
-            try compVideo.insertTimeRange(
-                CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
-            try compAudio.insertTimeRange(
-                CMTimeRange(start: .zero, duration: duration), of: audioTrack, at: .zero)
+            try compVideo.insertTimeRange(videoRange, of: videoTrack, at: .zero)
+            try compAudio.insertTimeRange(audioRange, of: audioTrack, at: .zero)
         } catch { return false }
         if let transform = try? await videoTrack.load(.preferredTransform) {
             compVideo.preferredTransform = transform
@@ -685,10 +689,12 @@ final class LiveRecorder: ObservableObject {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                     continue
                 }
-                if !best.hasAudioCodec {
-                    audioPlaylistURL = best.audioGroup.flatMap { audioRenditions[$0] }
-                        ?? audioRenditions.values.first
-                }
+                // CB llhls的CODECS里写着mp4a但音频是单独rendition,
+                // 按hasAudioCodec判断就不录音频了(录像没声音)。
+                // 只要有EXT-X-MEDIA音频就录,合并时只取画面轨+这条声轨。
+                _ = best.hasAudioCodec
+                audioPlaylistURL = best.audioGroup.flatMap { audioRenditions[$0] }
+                    ?? audioRenditions.values.first
                 playlistURL = best.url
                 continue
             }
