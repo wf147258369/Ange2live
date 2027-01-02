@@ -484,6 +484,10 @@ private struct PlatformLoginWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         AppNavigationStyle.configure(webView.scrollView)
         webView.navigationDelegate = context.coordinator
+        // 没有 uiDelegate 时网页 alert/confirm 被 WKWebView 静默吞掉:
+        // 173 登录验证码/账号错了弹 alert,主人填了点登入看不到任何提示,
+        // 以为没效果。必须把弹窗显示出来。
+        webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         if let userAgent = loginFlow.userAgent {
             webView.customUserAgent = userAgent
@@ -505,7 +509,7 @@ private struct PlatformLoginWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let onNavigationStateChange: (String?, URL?, Bool) -> Void
 
         init(onNavigationStateChange: @escaping (String?, URL?, Bool) -> Void) {
@@ -518,6 +522,31 @@ private struct PlatformLoginWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             onNavigationStateChange(webView.title, webView.url, true)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+            presentAlert(webView, title: nil, message: message, actions: [
+                UIAlertAction(title: "好", style: .default) { _ in completionHandler() }
+            ], fallback: completionHandler)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+            presentAlert(webView, title: nil, message: message, actions: [
+                UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) },
+                UIAlertAction(title: "好", style: .default) { _ in completionHandler(true) }
+            ], fallback: { completionHandler(false) })
+        }
+
+        private func presentAlert(_ webView: WKWebView, title: String?, message: String,
+                                  actions: [UIAlertAction], fallback: @escaping () -> Void) {
+            guard let presenter = webView.window?.rootViewController else { fallback(); return }
+            var top = presenter
+            while let presented = top.presentedViewController { top = presented }
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            actions.forEach(alert.addAction)
+            top.present(alert, animated: true)
         }
     }
 }

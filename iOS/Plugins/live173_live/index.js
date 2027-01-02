@@ -113,9 +113,11 @@
     ,async getCredentialStatus(){
       try{
         var html=await request("credential_status",BASE+"/index.phtml?PUT=up_bank&FID=10000","GET",null,{"Accept":"text/html"});
-        var hasLoginForm=/name='USER_PASSWORD'\s+type='password'/i.test(html)&&/name='CHIMG'/i.test(html);
+        var hasLoginForm=/USER_PASSWORD/.test(html)&&/CHIMG/.test(html);
         var isMemberPage=/PUT=up_bank|PUT=up_edit|PUT=mailbox/.test(html);
-        var loggedIn=isMemberPage&&!hasLoginForm;
+        // 已登录页可能仍带侧栏小登录框,不能只看登录表单;登出链接出现即真登录。
+        var hasLogout=/PUT=(?:up_)?logout|logout\.phtml/i.test(html);
+        var loggedIn=hasLogout||(isMemberPage&&!hasLoginForm);
         return{state:loggedIn?"valid":"invalid",loggedIn:loggedIn,valid:loggedIn,
           status:loggedIn?"logged_in":"anonymous",
           message:loggedIn?"已登录":"还没登录，在插件设置里登录 173live 后自动保存"};
