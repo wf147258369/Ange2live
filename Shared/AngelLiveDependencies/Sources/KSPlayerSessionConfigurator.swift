@@ -58,6 +58,12 @@ public enum KSPlayerSessionConfigurator {
                     // failing with -11850 until the user finds the switch.
                     if plan.streamFormat == .flv || plan.streamFormat == .dash {
                         playerTypes = [KSVLCPlayer.self] + playerTypes
+                    } else {
+                        // VLC as last fallback: user plugins hand over
+                        // HEVC/AV1/separate-rendition streams AVPlayer
+                        // plays audio-only (有声音没画面); layer
+                        // advances here on failure/audio-only.
+                        playerTypes = playerTypes + [KSVLCPlayer.self]
                     }
                 case .vlc:
                     playerTypes = [KSVLCPlayer.self] + plan.playerKinds.map(playerType(for:))

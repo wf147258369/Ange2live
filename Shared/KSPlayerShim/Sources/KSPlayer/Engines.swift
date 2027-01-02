@@ -163,7 +163,7 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         // this is a target AVPlayer fills as segments publish.
         item.preferredForwardBufferDuration = options.isLive == false
             ? options.preferredForwardBufferDuration
-            : max(options.preferredForwardBufferDuration, 12)
+            : max(options.preferredForwardBufferDuration, 6)
         return item
     }
     private var currentURL: URL? {
@@ -191,6 +191,28 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         if options.isAutoPlay { play() }
         delegate?.changeLoadState(player: self)
         delegate?.readyToPlay(player: self)
+        scheduleAudioOnlyCheck()
+    }
+    /// 有声音没画面 (user plugins: HEVC/AV1 in FLV/HLS, separate
+    /// audio/video renditions AVPlayer drops): item ready and
+    /// playing but no video track / zero presentation size after
+    /// a grace period -> report failure so the layer advances to
+    /// the VLC fallback engine instead of black-screening forever.
+    private func scheduleAudioOnlyCheck() {
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, gen == self.generation,
+                  let item = self.player.currentItem,
+                  item.status == .readyToPlay else { return }
+            let hasVideo = item.tracks.contains {
+                $0.assetTrack?.mediaType == .video && $0.isEnabled
+            }
+            if !hasVideo && item.presentationSize == .zero {
+                self.delegate?.finish(player: self, error: NSError(
+                    domain: "KSPlayer", code: -7001,
+                    userInfo: [NSLocalizedDescriptionKey: "有声音没画面，切换引擎"]))
+            }
+        }
     }
     open func seek(time: TimeInterval,
                    completion: @escaping @Sendable (Bool) -> Void) {
