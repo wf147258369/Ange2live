@@ -1001,9 +1001,6 @@ struct LiveRecordingsView: View {
     @State private var message: String? = nil
     @State private var selecting = false
     @State private var selected: Set<URL> = []
-    @State private var showPasteLink = false
-    @State private var pendingPlayRoom: LiveModel? = nil
-    @State private var playingRoom: LiveModel? = nil
 
     var body: some View {
         List {
@@ -1067,13 +1064,6 @@ struct LiveRecordingsView: View {
         }
         .navigationTitle(selecting ? "已选 \(selected.count) 个" : "我的录像")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    showPasteLink = true
-                } label: {
-                    Label("粘贴链接", systemImage: "link")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 if selecting {
                     Button(selected.count == items.count ? "全不选" : "全选") {
@@ -1112,18 +1102,6 @@ struct LiveRecordingsView: View {
         .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .fullScreenCover(item: $playing) { item in
             LiveRecordingPlayer(file: item)
-        }
-        .sheet(isPresented: $showPasteLink, onDismiss: {
-            if let room = pendingPlayRoom {
-                pendingPlayRoom = nil
-                playingRoom = room
-            }
-            reloadSoon()
-        }) {
-            PasteLinkView { room in pendingPlayRoom = room }
-        }
-        .fullScreenCover(item: $playingRoom) { room in
-            DetailPlayerView(viewModel: RoomInfoViewModel(room: room))
         }
         .alert("录像", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
@@ -1368,131 +1346,48 @@ private struct VLCRecordingView: UIViewRepresentable {
 }
 
 
-/// 粘贴链接直接播放 / 录像 / 下载:m3u8、mp4、flv、ts、mov 等直链。
-/// 搜索页输入框下面和录像页共用这张卡(照主人效果图:橙色三按钮)。
-/// 播放走现有直链播放器(存到「我的直链」);录像手动停;
-/// 下载 mp4 下完自动停,VOD m3u8 分片下完自动停,直播流下载到手动停。
-/// 文件都进底部「录像」列表,可回放/分享/存相册。
-struct PasteLinkCardView: View {
-    @State private var link = ""
+/// 搜索页输入框下面的纯文字橙色按钮(照主人效果图,不要背景):
+/// 链接粘贴进搜索输入框,点播放/录像/下载。m3u8、mp4、flv 等直链。
+/// 播放存到「我的直链」走现有播放器;录像手动停;下载 mp4 下完
+/// 自动停,VOD m3u8 分片下完自动停,直播流下载到手动停。
+/// 文件都进底部「录像」列表。
+struct PasteLinkTextButtons: View {
+    @Binding var link: String
     @State private var errorMessage: String? = nil
     @State private var notice: String? = nil
     @State private var busy = false
     var onPlay: (LiveModel) -> Void
-    var onFinished: (() -> Void)? = nil
 
     private var linkIsEmpty: Bool {
         link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "link")
-                    .foregroundStyle(.secondary)
-                TextField("粘贴链接播放/录像/下载", text: $link)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .lineLimit(1)
-                    .onChange(of: link) { errorMessage = nil; notice = nil }
-                Button("粘贴") {
-                    if let pasted = UIPasteboard.general.string,
-                       !pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        link = pasted
-                    } else {
-                        errorMessage = "剪贴板里没有链接"
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.15), in: Capsule())
-                if !link.isEmpty {
-                    Button {
-                        link = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel("清空链接")
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 50)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.orange.opacity(0.35), lineWidth: 1)
-            )
-
-            HStack(spacing: 12) {
-                actionButton("播放", systemImage: "play.fill") { act(.play) }
-                actionButton("录像", systemImage: "video.fill") { act(.record) }
-                actionButton("下载", systemImage: "arrow.down.to.line") { act(.download) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 28) {
+                textButton("播放") { act(.play) }
+                textButton("录像") { act(.record) }
+                textButton("下载") { act(.download) }
+                Spacer(minLength: 0)
             }
             .disabled(busy || linkIsEmpty)
-            .opacity(busy || linkIsEmpty ? 0.55 : 1)
-
+            .opacity(busy || linkIsEmpty ? 0.45 : 1)
             if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(errorMessage).font(.footnote).foregroundStyle(.red)
             } else if let notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(.green)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(spacing: 4) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(.orange)
-                    Text("支持 m3u8 / mp4 / flv 等直链,录像下载的文件在底部「录像」")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .font(.footnote)
+                Text(notice).font(.footnote).foregroundStyle(.green)
             }
         }
-        .padding(14)
-        .background(Color(.systemBackground),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.orange.opacity(0.3), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
-        .onAppear {
-            // 剪贴板里正好是链接就先填上,少点一下。
-            if link.isEmpty, let pasted = UIPasteboard.general.string,
-               Self.extractURL(from: pasted) != nil {
-                link = pasted
-            }
-        }
+        .onChange(of: link) { errorMessage = nil; notice = nil }
     }
 
-    private func actionButton(_ title: String, systemImage: String,
-                              action: @escaping () -> Void) -> some View {
+    private func textButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 24, weight: .semibold))
-                Text(title)
-                    .font(.headline)
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 76)
-            .background(
-                LinearGradient(colors: [Color(red: 1, green: 0.62, blue: 0.18),
-                                        Color(red: 1, green: 0.45, blue: 0.05)],
-                               startPoint: .top, endPoint: .bottom),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.orange)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1502,7 +1397,7 @@ struct PasteLinkCardView: View {
     private func act(_ action: Action) {
         guard !busy else { return }
         guard let address = Self.extractURL(from: link) else {
-            errorMessage = "没认出链接,要 http/https 开头的 m3u8/mp4/flv 等直链"
+            errorMessage = "先把 m3u8/mp4/flv 直链粘贴到上面输入框"
             return
         }
         busy = true
@@ -1527,7 +1422,6 @@ struct PasteLinkCardView: View {
                 LiveRecorder.shared.start(name: title, url: url, headers: nil, userAgent: nil, download: true)
                 notice = "开始下载了,下完在底部「录像」"
             }
-            onFinished?()
         }
     }
 
@@ -1540,28 +1434,5 @@ struct PasteLinkCardView: View {
         var url = String(trimmed[range])
         while let last = url.last, "，。；、)）]】".contains(last) { url.removeLast() }
         return url.isEmpty ? nil : url
-    }
-}
-
-/// 录像页「粘贴链接」入口的弹窗,里面就是搜索页同一张卡。
-private struct PasteLinkView: View {
-    @Environment(\.dismiss) private var dismiss
-    var onPlay: (LiveModel) -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                PasteLinkCardView(onPlay: onPlay, onFinished: { dismiss() })
-                    .padding(16)
-            }
-            .navigationTitle("粘贴链接")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }

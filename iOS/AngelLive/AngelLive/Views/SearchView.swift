@@ -281,6 +281,13 @@ struct SearchView: View {
         }
     }
 
+    private var pasteLinkButtons: some View {
+        @Bindable var viewModel = viewModel
+        return PasteLinkTextButtons(link: $viewModel.searchText) { room in
+            navigationState.navigate(to: room)
+        }
+    }
+
     private var platformSearchField: some View {
         @Bindable var viewModel = viewModel
         return HStack {
@@ -316,12 +323,10 @@ struct SearchView: View {
                 if platform != nil {
                     platformSearchField.padding(.horizontal, horizontalPadding)
                 } else {
-                    // 粘贴链接播放/录像/下载,照效果图放在搜索输入框下面。
-                    PasteLinkCardView { room in
-                        navigationState.navigate(to: room)
-                    }
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, AppConstants.Spacing.sm)
+                    // 粘贴链接播放/录像/下载:搜索输入框下面纯文字橙色按钮,不要背景(照效果图)。
+                    pasteLinkButtons
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.top, AppConstants.Spacing.xs)
                 }
                 if searchKinds.count > 1 {
                     searchTypePicker(selection: $selectedKind, horizontalPadding: horizontalPadding) {
