@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "generatedAt": "2027-01-02T09:56:45Z",
-  "sourceName": "CB/ST直播",
+  "sourceName": "CB/ST/FC2 自定义订阅源",
   "plugins": [
     {
       "pluginId": "chaturbate_live",
@@ -131,6 +131,63 @@
       "tvosIcon": "assets/live_card_stripchat_live.png",
       "macosIcon": "assets/live_card_stripchat_live.png",
       "iconURL": "https://raw.githubusercontent.com/wf147258369/Ange2live/main/plugins-dist/assets/live_card_stripchat_live.png"
+    },
+    {
+      "pluginId": "fc2_live",
+      "version": "1.0.0",
+      "platform": "fc2_live",
+      "platformName": "FC2直播",
+      "platformDescription": "FC2 直播（日本），分类浏览、搜索与 HLS 播放",
+      "zipURL": "https://muse.ai/files/1509587642245796/2114357389211479/dyw22gyjygtq6wma8l69j5fb/fc2_live-1.0.0.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/2114357389211479/dyw22gyjygtq6wma8l69j5fb/fc2_live-1.0.0.zip"
+      ],
+      "sha256": "faf4406e897e328c6e7017e18af7d56b1106c88e78c4055338a98ad224bcc226",
+      "auth": {
+        "credentialKinds": [
+          "cookie"
+        ],
+        "required": false,
+        "supportsStatusCheck": false,
+        "supportsValidation": false
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "reason": "暂未接入弹幕",
+          "status": "unavailable"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "免费房免登录，付费/登录限定房需 FC2 账号",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.0：初始版本，FC2 官网频道列表（全部/免费/付费/成人），播放走 memberApi+getControlServer+控制 WebSocket 取 HLS（yt-dlp 同款），免费房免登录"
+      ],
+      "visibility": "public",
+      "icon": "assets/live_card_fc2_live.png",
+      "iosIcon": "assets/live_card_fc2_live.png",
+      "tvosIcon": "assets/live_card_fc2_live.png",
+      "macosIcon": "assets/live_card_fc2_live.png"
     }
   ]
 }
