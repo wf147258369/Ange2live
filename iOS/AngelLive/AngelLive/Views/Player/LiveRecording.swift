@@ -752,14 +752,23 @@ private struct LiveRecordingStorageBar: View {
 private struct RecordingThumbnail: View {
     let url: URL
     @State private var image: UIImage? = nil
+    @State private var durationText: String? = nil
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.85))
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 22)).foregroundStyle(.red)
+            }
+            Image(systemName: "play.circle")
+                .font(.system(size: 26)).foregroundStyle(.white)
+                .shadow(radius: 3)
+            if let durationText {
+                Text(durationText)
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(4)
             }
         }
         .frame(width: 96, height: 54)
@@ -769,6 +778,10 @@ private struct RecordingThumbnail: View {
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 320, height: 180)
+            if let dur = try? await asset.load(.duration), dur.seconds.isFinite, dur.seconds > 0 {
+                let t = Int(dur.seconds)
+                durationText = String(format: "%02d:%02d", t / 60, t % 60)
+            }
             if let cg = try? await gen.image(
                 at: CMTime(seconds: 1, preferredTimescale: 600)).image {
                 image = UIImage(cgImage: cg)
@@ -805,7 +818,7 @@ struct LiveRecordingsView: View {
                                 Image(systemName: selected.contains(item.url)
                                       ? "checkmark.circle.fill" : "circle")
                                     .font(.system(size: 24))
-                                    .foregroundStyle(selected.contains(item.url) ? .red : .secondary)
+                                    .foregroundStyle(selected.contains(item.url) ? .orange : .secondary)
                             }
                             RecordingThumbnail(url: item.url)
                             VStack(alignment: .leading, spacing: 2) {
@@ -857,27 +870,32 @@ struct LiveRecordingsView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button(selecting ? "完成" : "多选") {
+                Button(selecting ? "完成" : "选择") {
                     selecting.toggle()
                     if !selecting { selected = [] }
                 }
             }
-            if selecting {
-                ToolbarItem(placement: .bottomBar) {
-                    Button(role: .destructive) {
-                        for url in selected { try? FileManager.default.removeItem(at: url) }
-                        selected = []
-                        selecting = false
-                        reload()
-                    } label: {
-                        Label("删除所选 (\(selected.count))", systemImage: "trash")
-                    }
-                    .disabled(selected.isEmpty)
-                }
-            }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { storageBar }
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 10) {
+                storageBar
+                if selecting {
+                    Button(role: .destructive) {
+                        for url in selected { try? FileManager.default.removeItem(at: url) }
+                        selected = []; selecting = false; reload()
+                    } label: {
+                        Label("删除 (\(selected.count))", systemImage: "trash")
+                            .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(Color.red, in: Capsule())
+                    }
+                    .disabled(selected.isEmpty)
+                    .padding(.trailing, 12)
+                }
+            }
+            .background(.bar)
+        }
         .onAppear { reload() }
         .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .fullScreenCover(item: $playing) { item in
