@@ -748,6 +748,35 @@ private struct LiveRecordingStorageBar: View {
     }
 }
 
+/// 录像缩略图：取第1秒画面，取不到（FLV/TS）显示占位图标。
+private struct RecordingThumbnail: View {
+    let url: URL
+    @State private var image: UIImage? = nil
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.85))
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 22)).foregroundStyle(.red)
+            }
+        }
+        .frame(width: 96, height: 54)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: url) {
+            let asset = AVURLAsset(url: url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 320, height: 180)
+            if let cg = try? await gen.image(
+                at: CMTime(seconds: 1, preferredTimescale: 600)).image {
+                image = UIImage(cgImage: cg)
+            }
+        }
+    }
+}
+
 struct LiveRecordingsView: View {
     // Boolean only; per-segment ticks live in the small subviews below
     // so the list (and its 停止 button) is not rebuilt every segment.
@@ -755,6 +784,8 @@ struct LiveRecordingsView: View {
     @State private var items: [LiveRecordingFile] = []
     @State private var playing: LiveRecordingFile? = nil
     @State private var message: String? = nil
+    @State private var selecting = false
+    @State private var selected: Set<URL> = []
 
     var body: some View {
         List {
@@ -770,9 +801,13 @@ struct LiveRecordingsView: View {
                 Section("共 \(items.count) 个 · \(totalSize)") {
                     ForEach(items) { item in
                         HStack(spacing: 12) {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 28))
-                                .foregroundStyle(.red)
+                            if selecting {
+                                Image(systemName: selected.contains(item.url)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 24))
+                                    .foregroundStyle(selected.contains(item.url) ? .red : .secondary)
+                            }
+                            RecordingThumbnail(url: item.url)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name).lineLimit(1)
                                 Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(String(format: "%.1fMB", Double(item.size) / 1_048_576))")
@@ -785,7 +820,12 @@ struct LiveRecordingsView: View {
                             }
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { playing = item }
+                        .onTapGesture {
+                            if selecting {
+                                if selected.contains(item.url) { selected.remove(item.url) }
+                                else { selected.insert(item.url) }
+                            } else { playing = item }
+                        }
                         .contextMenu {
                             Button { saveToAlbum(item) } label: {
                                 Label("存到相册", systemImage: "square.and.arrow.down")
@@ -807,7 +847,35 @@ struct LiveRecordingsView: View {
                 }
             }
         }
-        .navigationTitle("我的录像")
+        .navigationTitle(selecting ? "已选 \(selected.count) 个" : "我的录像")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if selecting {
+                    Button(selected.count == items.count ? "全不选" : "全选") {
+                        selected = selected.count == items.count ? [] : Set(items.map(\.url))
+                    }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(selecting ? "完成" : "多选") {
+                    selecting.toggle()
+                    if !selecting { selected = [] }
+                }
+            }
+            if selecting {
+                ToolbarItem(placement: .bottomBar) {
+                    Button(role: .destructive) {
+                        for url in selected { try? FileManager.default.removeItem(at: url) }
+                        selected = []
+                        selecting = false
+                        reload()
+                    } label: {
+                        Label("删除所选 (\(selected.count))", systemImage: "trash")
+                    }
+                    .disabled(selected.isEmpty)
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { storageBar }
         .onAppear { reload() }
