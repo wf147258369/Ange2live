@@ -41,6 +41,17 @@ public enum KSLocalProxy {
         KSProxyServer.shared.proxyURL(token: token, for: url)
     }
 
+    /// The listener can die under us (network path change, suspension):
+    /// every proxy URL minted before that points at a dead port and
+    /// AVPlayer fails -1004 cannotConnectToHost. First room plays,
+    /// every later room fails -- phone-verified run #138. Callers
+    /// hitting -1004 restart the proxy and reinstall the item so a
+    /// fresh port is minted; cached playlists are re-ported on serve
+    /// (see KSResourceCache) so single-use masters survive the move.
+    public static func restart() {
+        KSProxyServer.shared.restart()
+    }
+
     /// AVPlayer cannot decode FLV, so an .flv URL is a guaranteed
     /// -11850. Many live CDNs publish the same stream as HLS on a
     /// sibling host/path ("...-flv-..." -> "...-hls-...", ".flv" ->
@@ -144,16 +155,36 @@ final class KSProxyServer: @unchecked Sendable {
     /// Starts the listener once and waits (briefly) for its ephemeral
     /// port. Called from makePlayerItem on the caller's thread; the
     /// listener runs on its own queue so this cannot deadlock.
+    func restart() {
+        startLock.lock()
+        lock.lock()
+        let old = listener
+        listener = nil
+        port = 0
+        lock.unlock()
+        startLock.unlock()
+        old?.cancel()
+        _ = ensureStarted()
+    }
+
     private func ensureStarted() -> UInt16? {
         startLock.lock()
         defer { startLock.unlock() }
         lock.lock()
-        if port != 0 {
+        // A cached port is only good while its listener is ready.
+        // The old code returned the port forever, even after the
+        // listener failed/was cancelled, so every later room got a
+        // dead 127.0.0.1 URL (-1004).
+        if port != 0, listener?.state == .ready {
             let ready = port
             lock.unlock()
             return ready
         }
+        let dead = listener
+        listener = nil
+        port = 0
         lock.unlock()
+        dead?.cancel()
 
         let semaphore = DispatchSemaphore(value: 0)
         let parameters = NWParameters.tcp
@@ -172,6 +203,15 @@ final class KSProxyServer: @unchecked Sendable {
                 self.lock.unlock()
                 semaphore.signal()
             case .failed, .cancelled:
+                // Listener died after (or before) ready: forget its
+                // port so the next proxyURL mints a fresh listener
+                // instead of handing out a dead one forever.
+                self.lock.lock()
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.port = 0
+                }
+                self.lock.unlock()
                 semaphore.signal()
             default:
                 break
@@ -401,6 +441,10 @@ final class KSResourceCache: @unchecked Sendable {
         let contentType: String
         let storedAt: Date
         let ttl: TimeInterval
+        // Port baked into rewritten playlist URIs. After a proxy
+        // restart those URIs point at a dead port; re-port on serve
+        // instead of refetching (masters are single-use).
+        var port: UInt16 = 0
     }
 
     private let lock = NSLock()
@@ -414,7 +458,7 @@ final class KSResourceCache: @unchecked Sendable {
         lock.lock()
         if let entry = entries[key], Date().timeIntervalSince(entry.storedAt) < entry.ttl {
             lock.unlock()
-            completion(.success(entry))
+            completion(.success(Self.rePorted(entry, to: port)))
             return
         }
         if waiters[key] != nil {
@@ -505,6 +549,19 @@ final class KSResourceCache: @unchecked Sendable {
         for callback in callbacks { callback(result) }
     }
 
+    private static func rePorted(_ entry: Entry, to port: UInt16) -> Entry {
+        guard entry.port != 0, entry.port != port,
+              entry.contentType.contains("mpegurl"),
+              let text = String(data: entry.data, encoding: .utf8) else { return entry }
+        var copy = entry
+        copy = Entry(data: Data(text.replacingOccurrences(
+                        of: "127.0.0.1:\(entry.port)/",
+                        with: "127.0.0.1:\(port)/").utf8),
+                     contentType: entry.contentType, storedAt: entry.storedAt,
+                     ttl: entry.ttl, port: port)
+        return copy
+    }
+
     func evictPlaylists() {
         lock.lock()
         for (key, entry) in entries where entry.contentType.contains("mpegurl") {
@@ -532,7 +589,7 @@ final class KSResourceCache: @unchecked Sendable {
             return Entry(data: Data(rewritten.utf8),
                          contentType: "application/vnd.apple.mpegurl",
                          storedAt: Date(),
-                         ttl: isMaster ? 180 : 0)
+                         ttl: isMaster ? 180 : 0, port: port)
         }
         return Entry(data: data,
                      contentType: contentType(mime: mime, url: url),

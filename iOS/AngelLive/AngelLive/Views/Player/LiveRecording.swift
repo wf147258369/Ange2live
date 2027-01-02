@@ -45,6 +45,12 @@ final class LiveRecorder: ObservableObject {
     private(set) var started: Date? = nil
     private var timer: Timer? = nil
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    // Silent-audio keepalive: audio background mode only keeps the
+    // app alive while audio is actually playing. A background task
+    // alone buys ~30s, then iOS suspends us and the download dies
+    // (主人: 后台不能录像). Looping near-silent audio holds the
+    // session for lock-screen/background recording.
+    private var keepalivePlayer: AVAudioPlayer? = nil
     // Bumped on every start/stop so a retired run can never clear or
     // message over its replacement.
     private var generation = 0
@@ -87,12 +93,10 @@ final class LiveRecorder: ObservableObject {
         }
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
-        // 后台继续录：Info.plist 已有 audio 后台模式，再申请后台任务时间
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "live-recording") { [weak self] in
-            self?.stop()
-        }
+        // 后台继续录：audio 后台模式 + 静音保活 + 后台任务续期。
+        // 只申请后台任务约30秒就被系统挂起，录制就断了。
+        startKeepalive()
+        beginBackgroundTask()
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 20
@@ -111,12 +115,59 @@ final class LiveRecorder: ObservableObject {
         objectWillChange.send()
     }
 
-    func stop(showMessage: Bool = true) {
-        generation += 1
+    private func beginBackgroundTask() {
+        if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) }
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "live-recording") { [weak self] in
+            // Expiring: renew instead of stopping the recording.
+            // The silent-audio session is what actually holds us;
+            // this just keeps a fresh assertion registered.
+            Task { @MainActor in
+                guard let self, self.isRecording else { return }
+                self.beginBackgroundTask()
+            }
+        }
+    }
+
+    private func startKeepalive() {
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .moviePlayback, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if keepalivePlayer == nil {
+            keepalivePlayer = try? AVAudioPlayer(data: Self.silentWAV())
+            keepalivePlayer?.numberOfLoops = -1
+            keepalivePlayer?.volume = 0.01
+        }
+        keepalivePlayer?.play()
+    }
+
+    private func stopKeepalive() {
+        keepalivePlayer?.stop()
+        keepalivePlayer = nil
         if bgTask != .invalid {
             UIApplication.shared.endBackgroundTask(bgTask)
             bgTask = .invalid
         }
+    }
+
+    /// 1s of 8kHz 16-bit mono silence as an in-memory WAV.
+    private static func silentWAV() -> Data {
+        let sampleRate = 8000, samples = sampleRate
+        var data = Data()
+        func append(_ string: String) { data.append(Data(string.utf8)) }
+        func append32(_ value: UInt32) { var v = value.littleEndian; data.append(Data(bytes: &v, count: 4)) }
+        func append16(_ value: UInt16) { var v = value.littleEndian; data.append(Data(bytes: &v, count: 2)) }
+        append("RIFF"); append32(UInt32(36 + samples * 2)); append("WAVE")
+        append("fmt "); append32(16); append16(1); append16(1)
+        append32(UInt32(sampleRate)); append32(UInt32(sampleRate * 2))
+        append16(2); append16(16)
+        append("data"); append32(UInt32(samples * 2))
+        data.append(Data(count: samples * 2))
+        return data
+    }
+
+    func stop(showMessage: Bool = true) {
+        generation += 1
+        stopKeepalive()
         task?.cancel()
         task = nil
         session?.invalidateAndCancel()
@@ -140,10 +191,7 @@ final class LiveRecorder: ObservableObject {
     /// clear the badge and say why instead of fake-recording forever.
     private func finish(generation gen: Int, message: String) {
         guard gen == generation, recordingName != nil else { return }
-        if bgTask != .invalid {
-            UIApplication.shared.endBackgroundTask(bgTask)
-            bgTask = .invalid
-        }
+        stopKeepalive()
         task = nil
         session?.invalidateAndCancel()
         session = nil

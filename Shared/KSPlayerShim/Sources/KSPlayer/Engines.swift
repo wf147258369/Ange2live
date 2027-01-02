@@ -279,8 +279,17 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
                     // dismantle/remount races): reinstall once or twice
                     // instead of landing on the error page. The resource
                     // cache keeps single-use masters from being refetched.
-                    if let failure, Self.isOperationStopped(failure),
+                    if let failure, Self.isOperationStopped(failure)
+                        || Self.isProxyConnectFailure(failure),
                        self.stoppedRetryCount < 3 {
+                        // -1004: the loopback proxy listener died and
+                        // this item's URL points at its dead port.
+                        // Restart the proxy first so the reinstall
+                        // mints a live port (cached single-use
+                        // masters are re-ported, not refetched).
+                        if Self.isProxyConnectFailure(failure) {
+                            KSLocalProxy.restart()
+                        }
                         self.stoppedRetryCount += 1
                         let retryToken = self.generation
                         let delay = 0.4 * Double(self.stoppedRetryCount)
@@ -323,6 +332,11 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
         if let error = error as? AVError, error.code == .operationCancelled { return true }
         if let error = error as? URLError, error.code == .cancelled { return true }
         return error is CancellationError
+    }
+    private static func isProxyConnectFailure(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain
+            && nsError.code == URLError.cannotConnectToHost.rawValue
     }
     private static func isOperationStopped(_ error: any Error) -> Bool {
         // AVError has no operationStopped member; -11850 is the raw code.
