@@ -200,14 +200,13 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     /// the VLC fallback engine instead of black-screening forever.
     private func scheduleAudioOnlyCheck() {
         let gen = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, gen == self.generation,
                   let item = self.player.currentItem,
                   item.status == .readyToPlay else { return }
-            let hasVideo = item.tracks.contains {
-                $0.assetTrack?.mediaType == .video && $0.isEnabled
-            }
-            if !hasVideo && item.presentationSize == .zero {
+            // 抖音HEVC/FC2:video track在但不出画面,presentationSize
+            // 一直为0。只看尺寸,不要求track缺失,否则永远黑屏有声。
+            if item.presentationSize == .zero {
                 self.delegate?.finish(player: self, error: NSError(
                     domain: "KSPlayer", code: -7001,
                     userInfo: [NSLocalizedDescriptionKey: "有声音没画面，切换引擎"]))

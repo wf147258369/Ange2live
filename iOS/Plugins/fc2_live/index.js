@@ -352,7 +352,13 @@
         raiseError("UPSTREAM", "FC2 取流失败：" + msg, { api: "playback", roomId: roomId });
       }
       var seen = {}, qualitys = [];
-      playlists.sort(function (a, b) { return (b.mode === 90 ? -1 : b.mode) - (a.mode === 90 ? -1 : a.mode); });
+      // mode可能是字符串:"90"===90不成立会把仅声音排第一,
+      // 播出来有声音没画面。统一转数字,有画面档就丢掉仅声音。
+      playlists.forEach(function (pl) { pl.mode = Number(pl.mode) || 0; });
+      if (playlists.some(function (pl) { return pl.mode !== 90; })) {
+        playlists = playlists.filter(function (pl) { return pl.mode !== 90; });
+      }
+      playlists.sort(function (a, b) { return b.mode - a.mode; });
       for (var i = 0; i < playlists.length; i += 1) {
         var pl = playlists[i];
         if (seen[pl.url]) continue;

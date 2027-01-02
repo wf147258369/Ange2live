@@ -244,11 +244,21 @@ struct PlayerContentView: View {
             if recoverySuspendedForBackground {
                 recoverySuspendedForBackground = false
                 viewModel.recoveryCoordinator.start()
-                // 后台暂停是宿主/内核有意为之,回前台按进后台前的意图恢复播放。
-                if resumesSameSource, wasPlayingBeforeBackground == true,
-                   let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL,
-                   !layer.player.isPlaying {
-                    layer.play()
+            }
+            // 回前台一律按进后台前的意图恢复,不管后台播放开关:
+            // 开着后台播放时以前不恢复,PandaTV 划回来黑屏停住。
+            // 先跳直播边缘再播,2.5秒后还没播再补一次。
+            if resumesSameSource, wasPlayingBeforeBackground == true,
+               let layer = playerCoordinator.playerLayer, layer.url == viewModel.currentPlayURL {
+                if layer.player.duration > 0 {
+                    layer.player.seek(time: layer.player.duration) { _ in }
+                }
+                layer.play()
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if layer.url == viewModel.currentPlayURL, !layer.player.isPlaying {
+                        layer.play()
+                    }
                 }
             }
             // 返回前台时自动关闭画中画

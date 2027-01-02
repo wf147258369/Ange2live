@@ -90,6 +90,11 @@ final class LiveRecorder: ObservableObject {
             Task { @MainActor in
                 guard let self, let s = self.started else { return }
                 self.seconds = Int(Date().timeIntervalSince(s))
+                // 保活看门狗:后台被系统/播放器打断后每秒自检重启,
+                // PandaTV 划后台录像自己停就是保活断了被挂起。
+                if self.isRecording, self.keepalivePlayer?.isPlaying != true {
+                    self.startKeepalive()
+                }
             }
         }
         RunLoop.main.add(tick, forMode: .common)
@@ -142,7 +147,7 @@ final class LiveRecorder: ObservableObject {
         if keepalivePlayer == nil {
             keepalivePlayer = try? AVAudioPlayer(data: Self.keepaliveWAV())
             keepalivePlayer?.numberOfLoops = -1
-            keepalivePlayer?.volume = 0.02
+            keepalivePlayer?.volume = 0.05
             keepalivePlayer?.prepareToPlay()
         }
         if keepalivePlayer?.isPlaying != true { keepalivePlayer?.play() }
@@ -202,7 +207,7 @@ final class LiveRecorder: ObservableObject {
         // 30Hz sine at tiny amplitude: real samples so the audio
         // session counts as playing, effectively inaudible.
         for i in 0..<samples {
-            let v = Int16(120.0 * sin(2.0 * Double.pi * 30.0 * Double(i) / Double(sampleRate)))
+            let v = Int16(2400.0 * sin(2.0 * Double.pi * 30.0 * Double(i) / Double(sampleRate)))
             var le = v.littleEndian
             data.append(Data(bytes: &le, count: 2))
         }
@@ -546,7 +551,10 @@ final class LiveRecorder: ObservableObject {
                 }
             }
             await write(buffer)
-            return
+            // 流被服务端/后台网络断开不等于录完:重连续录,
+            // 只等主人手动停(PandaTV 划后台录像自己停)。
+            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         } catch {
             if Task.isCancelled { return }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -697,11 +705,9 @@ final class LiveRecorder: ObservableObject {
                 gotAny = gotAny || gotAudio
             }
             if gotAny { failures = 0 }
-            if endList {
-                await finish(generation: gen,
-                             message: written() > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
-                return
-            }
+            // ENDLIST 也不自动停:有些平台直播列表带 ENDLIST,
+            // 划后台回来就自己停了。只等主人手动停,分片已去重。
+            _ = endList
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }

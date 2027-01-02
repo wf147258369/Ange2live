@@ -45,6 +45,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
     private var generation = 0
     private var preparedKey: String?
     private var intentionalStop = false
+    private var audioOnlyRetried = false
 
     public var playbackRate: Float {
         get { player.rate }
@@ -103,6 +104,7 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
         if preparedKey == key, playbackState != .stopped { return }
         preparedKey = key
         intentionalStop = false
+        audioOnlyRetried = false
         generation &+= 1
         readyNotified = false
         loadState = .loading
@@ -195,6 +197,29 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
         prepareToPlay()
     }
 
+    /// 有声音没画面自检:播了6秒videoSize还是0,先重挂drawable
+    /// 重启一次,还不行就报失败切系统引擎,不黑屏干等。
+    private func scheduleAudioOnlyCheck() {
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, gen == self.generation, self.player.isPlaying,
+                  self.player.videoSize == .zero else { return }
+            if !self.audioOnlyRetried {
+                self.audioOnlyRetried = true
+                self.player.drawable = nil
+                self.player.drawable = self.view
+                self.preparedKey = nil
+                self.prepareToPlay()
+                self.player.play()
+                self.scheduleAudioOnlyCheck()
+            } else {
+                self.delegate?.finish(player: self, error: NSError(
+                    domain: "VLCKit", code: -7002,
+                    userInfo: [NSLocalizedDescriptionKey: "有声音没画面，切换引擎"]))
+            }
+        }
+    }
+
     public func enterBackground() {
         if !KSOptions.canBackgroundPlay { pause() }
     }
@@ -217,6 +242,7 @@ extension KSVLCPlayer: VLCMediaPlayerDelegate {
                 if let length = self.player.media?.length.intValue, length > 0 {
                     self.duration = Double(length) / 1000
                 }
+                self.scheduleAudioOnlyCheck()
                 if !self.readyNotified, self.player.state == .playing {
                     self.readyNotified = true
                     self.loadState = .playable
