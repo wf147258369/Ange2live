@@ -494,15 +494,26 @@ struct LiveRecordingBadge: View {
                     capsule
                         .position(clampedCentre(in: size))
                         .contentShape(Capsule())
-                        .simultaneousGesture(TapGesture().onEnded { recorder.stop() })
+                        // One gesture decides: a real drag moves the
+                        // capsule and must NOT stop recording; only a
+                        // near-zero-movement tap stops. Simultaneous
+                        // tap+drag fired the tap on drag end, so every
+                        // move attempt stopped the recording.
                         .gesture(
-                            DragGesture(minimumDistance: 6)
+                            DragGesture(minimumDistance: 0)
                                 .onChanged { dragOffset = $0.translation }
                                 .onEnded { value in
-                                    let centre = clampedCentre(in: size)
-                                    storedX = Double(centre.x / max(size.width, 1))
-                                    storedY = Double(centre.y / max(size.height, 1))
-                                    dragOffset = .zero
+                                    let moved = hypot(value.translation.width,
+                                                      value.translation.height)
+                                    if moved < 8 {
+                                        dragOffset = .zero
+                                        recorder.stop()
+                                    } else {
+                                        let centre = clampedCentre(in: size)
+                                        storedX = Double(centre.x / max(size.width, 1))
+                                        storedY = Double(centre.y / max(size.height, 1))
+                                        dragOffset = .zero
+                                    }
                                 }
                         )
                 }
