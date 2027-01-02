@@ -1346,7 +1346,7 @@ private struct VLCRecordingView: UIViewRepresentable {
 }
 
 
-/// 搜索页输入框下面的纯文字橙色按钮(照主人效果图,不要背景):
+/// 搜索页输入框下面的三个橙色按钮(照主人第一版效果图):
 /// 链接粘贴进搜索输入框,点播放/录像/下载。m3u8、mp4、flv 等直链。
 /// 播放存到「我的直链」走现有播放器;录像手动停;下载 mp4 下完
 /// 自动停,VOD m3u8 分片下完自动停,直播流下载到手动停。
@@ -1364,11 +1364,10 @@ struct PasteLinkTextButtons: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 28) {
-                textButton("播放") { act(.play) }
-                textButton("录像") { act(.record) }
-                textButton("下载") { act(.download) }
-                Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                actionButton("播放", systemImage: "play.fill") { act(.play) }
+                actionButton("录像", systemImage: "video.fill") { act(.record) }
+                actionButton("下载", systemImage: "arrow.down.to.line") { act(.download) }
             }
             .disabled(busy || linkIsEmpty)
             .opacity(busy || linkIsEmpty ? 0.45 : 1)
@@ -1381,13 +1380,24 @@ struct PasteLinkTextButtons: View {
         .onChange(of: link) { errorMessage = nil; notice = nil }
     }
 
-    private func textButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func actionButton(_ title: String, systemImage: String,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.orange)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.body.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .background(
+                LinearGradient(colors: [Color(red: 1, green: 0.62, blue: 0.18),
+                                        Color(red: 1, green: 0.45, blue: 0.05)],
+                               startPoint: .leading, endPoint: .trailing),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
         }
         .buttonStyle(.plain)
     }
