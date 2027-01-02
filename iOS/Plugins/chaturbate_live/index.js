@@ -170,7 +170,12 @@
     };
   }
   function syntheticModel(name) {
-    return toLiveModel({ name: name, title: name, thumb: "", avatar: "", viewers: 0 });
+    // Favorites refresh uses getRoomDetail, not getLiveState.
+    // Hardcoding liveState "1" here kept offline favorites
+    // showing 正在直播 forever (主人 139包仍不行).
+    var m = toLiveModel({ name: name, title: name, thumb: "", avatar: "", viewers: 0 });
+    m.liveState = "0";
+    return m;
   }
   function matchesCategory(r, cateId) {
     if (!cateId || cateId === "all") return true;

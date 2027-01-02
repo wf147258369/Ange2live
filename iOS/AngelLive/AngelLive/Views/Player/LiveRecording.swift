@@ -51,6 +51,7 @@ final class LiveRecorder: ObservableObject {
     // (主人: 后台不能录像). Looping near-silent audio holds the
     // session for lock-screen/background recording.
     private var keepalivePlayer: AVAudioPlayer? = nil
+    private var lifecycleObservers: [NSObjectProtocol] = []
     // Bumped on every start/stop so a retired run can never clear or
     // message over its replacement.
     private var generation = 0
@@ -129,18 +130,55 @@ final class LiveRecorder: ObservableObject {
     }
 
     private func startKeepalive() {
-        try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .moviePlayback, options: [.mixWithOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
+        // Lock-screen: pure digital silence + mixWithOthers gets
+        // treated as no audible audio and iOS suspends us; on
+        // return the segment loop then fails repeatedly and the
+        // recording auto-stopped (主人: 锁屏回去卡一二秒自动停止).
+        // Use a real (inaudibly low) tone, no mixWithOthers, and
+        // re-assert on interruption / foreground return.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
         if keepalivePlayer == nil {
-            keepalivePlayer = try? AVAudioPlayer(data: Self.silentWAV())
+            keepalivePlayer = try? AVAudioPlayer(data: Self.keepaliveWAV())
             keepalivePlayer?.numberOfLoops = -1
-            keepalivePlayer?.volume = 0.01
+            keepalivePlayer?.volume = 0.02
+            keepalivePlayer?.prepareToPlay()
         }
-        keepalivePlayer?.play()
+        if keepalivePlayer?.isPlaying != true { keepalivePlayer?.play() }
+        installLifecycleObservers()
+    }
+
+    private func installLifecycleObservers() {
+        guard lifecycleObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            AVAudioSession.interruptionNotification,
+            AVAudioSession.mediaServicesWereResetNotification,
+            UIApplication.didBecomeActiveNotification,
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ]
+        for name in names {
+            lifecycleObservers.append(center.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] note in
+                Task { @MainActor in
+                    guard let self, self.isRecording else { return }
+                    if note.name == AVAudioSession.interruptionNotification,
+                       let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                       AVAudioSession.InterruptionType(rawValue: raw) == .began {
+                        return // wait for .ended / foreground
+                    }
+                    self.startKeepalive()
+                    self.beginBackgroundTask()
+                }
+            })
+        }
     }
 
     private func stopKeepalive() {
+        for o in lifecycleObservers { NotificationCenter.default.removeObserver(o) }
+        lifecycleObservers = []
         keepalivePlayer?.stop()
         keepalivePlayer = nil
         if bgTask != .invalid {
@@ -150,7 +188,7 @@ final class LiveRecorder: ObservableObject {
     }
 
     /// 1s of 8kHz 16-bit mono silence as an in-memory WAV.
-    private static func silentWAV() -> Data {
+    private static func keepaliveWAV() -> Data {
         let sampleRate = 8000, samples = sampleRate
         var data = Data()
         func append(_ string: String) { data.append(Data(string.utf8)) }
@@ -161,7 +199,13 @@ final class LiveRecorder: ObservableObject {
         append32(UInt32(sampleRate)); append32(UInt32(sampleRate * 2))
         append16(2); append16(16)
         append("data"); append32(UInt32(samples * 2))
-        data.append(Data(count: samples * 2))
+        // 30Hz sine at tiny amplitude: real samples so the audio
+        // session counts as playing, effectively inaudible.
+        for i in 0..<samples {
+            let v = Int16(120.0 * sin(2.0 * Double.pi * 30.0 * Double(i) / Double(sampleRate)))
+            var le = v.littleEndian
+            data.append(Data(bytes: &le, count: 2))
+        }
         return data
     }
 
@@ -375,6 +419,8 @@ final class LiveRecorder: ObservableObject {
         url: URL, headers: [String: String], session: URLSession,
         write: (Data) async -> Void
     ) async {
+        // Retry forever until manually stopped (lock-screen drops).
+        while !Task.isCancelled {
         do {
             let (stream, resp) = try await session.bytes(
                 for: request(url, headers: headers, userAgent: nil))
@@ -392,7 +438,12 @@ final class LiveRecorder: ObservableObject {
                 }
             }
             await write(buffer)
-        } catch {}
+            return
+        } catch {
+            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        }
     }
 
     private nonisolated func hlsLoop(
@@ -420,14 +471,13 @@ final class LiveRecorder: ObservableObject {
                     text = decoded
                 } catch {
                     if Task.isCancelled { return }
+                    // Never auto-stop on fetch failures: lock-screen
+                    // suspension / proxy restart makes playlists fail
+                    // for a while, then they recover. Keep retrying
+                    // with backoff until 主人 stops it manually.
                     failures += 1
-                    if failures >= 6 {
-                        await finish(generation: gen,
-                                     message: written() > 0 ? "录好了，在底部「录像」"
-                                                            : "录像失败，流被拦了")
-                        return
-                    }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let wait = min(2.0 * Double(failures), 10.0)
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                     continue
                 }
             }
@@ -451,11 +501,7 @@ final class LiveRecorder: ObservableObject {
                 }
                 guard let best = variants.max(by: { $0.0 < $1.0 }) else {
                     failures += 1
-                    if failures >= 6 {
-                        await finish(generation: gen, message: "录像失败，流被拦了")
-                        return
-                    }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
                     continue
                 }
                 playlistURL = best.1
