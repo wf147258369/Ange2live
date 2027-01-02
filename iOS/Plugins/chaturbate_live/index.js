@@ -205,35 +205,67 @@
     });
     return urls[0];
   }
+  async function extractViaAjax(roomId) {
+    // yt-dlp route: POST get_edge_hls_url_ajax mints a master token
+    // bound to THIS device's IP/session. Verified 2027-01-02: the
+    // minted llhls master fetches 200 exactly once (second fetch
+    // 403 "w3: session_duplicated"), variant/audio playlists then
+    // fetch repeatedly with session= params. A master extracted by
+    // a third-party site (chaturbateme page) is bound to that
+    // server and always 403s here ("w3: claims_denied", verified),
+    // so that fallback is removed -- it could never play.
+    var host = globalThis.Host;
+    if (!host || !host.http || typeof host.http.request !== "function") return "";
+    var resp = await host.http.request({
+      platformId: PLUGIN_ID,
+      authMode: "platform_cookie",
+      request: {
+        url: OFFICIAL + "/get_edge_hls_url_ajax/",
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          "Accept": "application/json",
+          "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
+          "Referer": OFFICIAL + "/" + roomId + "/",
+          "Origin": OFFICIAL,
+          "X-Requested-With": "XMLHttpRequest",
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: "room_slug=" + encodeURIComponent(roomId),
+        timeout: 8
+      }
+    });
+    var status = Number(resp && (resp.status || resp.statusCode || 0));
+    if (status < 200 || status >= 300) return "";
+    var json;
+    try { json = JSON.parse(asString(resp && (resp.bodyText || resp.body || ""))); } catch (e) { return ""; }
+    var url = asString(json && json.url).trim();
+    if (url && url.indexOf(".m3u8") !== -1) return url;
+    var roomStatus = asString(json && json.room_status).toLowerCase();
+    if (roomStatus === "private") {
+      raiseError("NOT_LIVE", "她在私密秀里，暂时看不了", { api: "playback", roomId: roomId, reason: "private_show" });
+    }
+    return "";
+  }
   async function extractM3u8(roomId) {
-    // 优先官网直提：token 与提取方绑定，手机自己提才播得了
     try {
-      var officialHtml = "";
-      for (var attempt = 0; attempt < 1; attempt += 1) {
-        officialHtml = await requestText("official_room_page",
-          OFFICIAL + "/" + encodeURIComponent(roomId) + "/", "text/html,application/xhtml+xml",
-          { "Referer": OFFICIAL + "/" });
-        var officialUrl = pickM3u8(officialHtml, roomId);
-        if (officialUrl) return officialUrl;
-      }
-      var lowerO = officialHtml.toLowerCase();
-      if (lowerO.indexOf("private show") !== -1) {
-        raiseError("NOT_LIVE", "她在私密秀里，暂时看不了", { api: "playback", roomId: roomId, reason: "private_show" });
-      }
+      var ajaxUrl = await extractViaAjax(roomId);
+      if (ajaxUrl) return ajaxUrl;
     } catch (e) {
       if (e && /NOT_LIVE|private_show/.test(asString(e.message))) throw e;
-      // 官网失败退回 chaturbateme 提取
     }
-    var html = await requestText("room_page", BASE + "/zh/stream/" + encodeURIComponent(roomId), "text/html,application/xhtml+xml");
-    var url = pickM3u8(html, roomId);
-    if (!url) {
-      var lower = html.toLowerCase();
-      if (lower.indexOf("private show") !== -1 || html.indexOf("私密秀") !== -1) {
-        raiseError("NOT_LIVE", "她在私密秀里，暂时看不了", { api: "playback", roomId: roomId, reason: "private_show" });
-      }
-      raiseError("NOT_LIVE", "她没开播", { api: "playback", roomId: roomId });
+    // Fallback: official room page scraped on this device (token
+    // still bound to this IP). No third-party-site extraction.
+    var officialHtml = await requestText("official_room_page",
+      OFFICIAL + "/" + encodeURIComponent(roomId) + "/", "text/html,application/xhtml+xml",
+      { "Referer": OFFICIAL + "/" });
+    var officialUrl = pickM3u8(officialHtml, roomId);
+    if (officialUrl) return officialUrl;
+    var lowerO = officialHtml.toLowerCase();
+    if (lowerO.indexOf("private show") !== -1) {
+      raiseError("NOT_LIVE", "她在私密秀里，暂时看不了", { api: "playback", roomId: roomId, reason: "private_show" });
     }
-    return url;
+    raiseError("NOT_LIVE", "她没开播", { api: "playback", roomId: roomId });
   }
 
   function parseAllowedShareUrl(rawUrl) {
@@ -360,7 +392,9 @@
       for (var i = 0; i < all.length; i += 1) {
         if (all[i].name.toLowerCase() === roomId.toLowerCase()) return toLiveModel(all[i]);
       }
-      await extractM3u8(roomId);
+      // Do not extract a master here: minting one for detail and
+      // another for playback wastes single-use sessions and can
+      // invalidate the playback one. Playback mints its own.
       return syntheticModel(roomId);
     },
 
@@ -379,8 +413,11 @@
       var roomId = firstNonEmpty([p.roomId, p.userId, p.id]);
       if (!roomId) raiseError("INVALID_ARGS", "缺少房间号参数", { field: "roomId" });
       try {
-        await extractM3u8(roomId);
-        return { liveState: "1" };
+        var all = await fetchStreams(4, 0);
+        for (var i = 0; i < all.length; i += 1) {
+          if (all[i].name.toLowerCase() === roomId.toLowerCase()) return { liveState: "1" };
+        }
+        return { liveState: "0" };
       } catch (e) {
         return { liveState: "0" };
       }

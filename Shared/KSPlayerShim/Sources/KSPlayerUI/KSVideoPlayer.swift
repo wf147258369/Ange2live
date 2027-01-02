@@ -162,13 +162,22 @@ extension KSVideoPlayer {
         /// surface remounted meanwhile (cancelled swipe-back, room
         /// switch reusing this coordinator with a new layer).
         public func scheduleResetPlayer() {
+            // Nothing synchronous here: pause() publishes state through
+            // the layer delegate into @Published + host callbacks, and
+            // doing that inside SwiftUI dismantle / back-navigation
+            // teardown crashed on every exit path (playing, failed,
+            // recording). Defer the whole teardown one runloop and
+            // retain the layer so it is stopped even if this
+            // coordinator is released first.
             let layer = playerLayer
-            layer?.pause()
             mountedView = nil
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.playerLayer === layer,
-                      self.mountedView == nil else { return }
-                self.resetPlayer()
+                if let self, self.playerLayer === layer, self.mountedView == nil {
+                    self.resetPlayer()
+                } else if let layer {
+                    layer.delegate = nil
+                    layer.stop()
+                }
             }
         }
         public func resetPlayer() {
@@ -180,8 +189,9 @@ extension KSVideoPlayer {
             delayHide?.cancel()
             delayHide = nil
             mountedView = nil
+            playerLayer?.delegate = nil
             playerLayer = nil
-            state = .initialized
+            if state != .initialized { state = .initialized }
         }
         public func skip(interval: Int) {
             if let playerLayer {
@@ -209,7 +219,7 @@ extension KSVideoPlayer {
 
 extension KSVideoPlayer.Coordinator: @preconcurrency KSPlayerLayerDelegate {
     public func player(layer: KSPlayerLayer, state: KSPlayerState) {
-        self.state = state
+        if self.state != state { self.state = state }
         onStateChanged?(layer, state)
         if state == .readyToPlay {
             playbackRate = layer.player.playbackRate

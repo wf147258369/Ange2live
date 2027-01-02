@@ -108,6 +108,7 @@ final class LiveRecorder: ObservableObject {
                             session: recordingSession)
         }
         lastMessage = "开始录像"
+        objectWillChange.send()
     }
 
     func stop(showMessage: Bool = true) {
@@ -507,6 +508,26 @@ struct LiveRecordingBadge: View {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .overlay(alignment: .top) {
+                // Recording feedback must be visible: lastMessage was
+                // written but displayed nowhere, so tapping 开始录像
+                // (or a failed start) looked like no reaction at all.
+                if !recorder.isRecording, let message = recorder.lastMessage {
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Color.black.opacity(0.65), in: Capsule())
+                        .padding(.top, 54)
+                        .allowsHitTesting(false)
+                        .task(id: message) {
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            if recorder.lastMessage == message {
+                                recorder.lastMessage = nil
+                            }
+                        }
+                }
+            }
         }
         .accessibilityLabel(recorder.isRecording ? "录制中 \(recorder.statusText)" : (recorder.lastMessage ?? ""))
     }

@@ -449,32 +449,27 @@ final class KSResourceCache: @unchecked Sendable {
                              session: session, attempt: 1)
                 return
             }
-            if (status == 403 || status == 429), attempt == 0 {
-                // CB llhls sessions/tokens expire mid-play and the
-                // playlist fetch 403s while the room is still live.
-                // Evict cached playlists and retry once after a beat;
-                // if the master itself is spent (session_duplicated)
-                // the player/host recovery re-resolves a fresh master
-                // instead of landing on the error page.
-                self.evictPlaylists()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                    self?.perform(url: url, token: token, port: port, headers: headers,
-                                  session: session, attempt: 1)
-                }
-                return
-            }
+            // No 403 retry of the same URL and no playlist-cache
+            // eviction: single-use masters answer every refetch with
+            // 403 session_duplicated (verified 2027-01-02), so
+            // retrying only delays recovery, and evicting the cached
+            // master destroys the one copy AVPlayer can still use.
+            // A 403 here means this URL is spent/foreign; the host
+            // recovery ladder re-mints a fresh master via the plugin.
             let result: Result<Entry, Error>
             if let error {
                 KSLocalProxy.recordFailure("proxy playlist fetch failed: \((error as NSError).domain) \((error as NSError).code)")
                 result = .failure(error)
             } else if status >= 400 {
-                KSLocalProxy.recordFailure("proxy playlist HTTP \(status)")
+                let reason = (response as? HTTPURLResponse)?
+                    .value(forHTTPHeaderField: "X-Reason") ?? ""
+                KSLocalProxy.recordFailure(
+                    "proxy playlist HTTP \(status)\(reason.isEmpty ? "" : " \(reason)")")
                 let snippet = data.flatMap { String(data: $0.prefix(80), encoding: .utf8) } ?? ""
                 result = .failure(NSError(domain: NSURLErrorDomain,
                                           code: URLError.resourceUnavailable.rawValue,
                                           userInfo: [NSLocalizedDescriptionKey:
                                               "resource unavailable [HTTP \(status) \(snippet)]"]))
-                if status == 403 { self.evictPlaylists() }
             } else if let data {
                 // Redirects: resolve relative URIs against the final URL.
                 let base = response?.url ?? url
@@ -813,7 +808,8 @@ final class KSStreamForwarder: @unchecked Sendable {
             begin()
             return
         }
-        if status == 403 { KSResourceCache.shared.evictPlaylists() }
+        // Segment 403 must not evict the cached master either (see
+        // playlist path): the master copy is single-use and precious.
         KSLocalProxy.recordFailure("proxy segment HTTP \(status)")
         fail(status: status)
     }

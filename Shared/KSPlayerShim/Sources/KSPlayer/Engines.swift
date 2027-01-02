@@ -326,15 +326,12 @@ open class KSAVPlayer: @unchecked Sendable, MediaPlayerProtocol, ConstantSubtitl
     }
     private static func isOperationStopped(_ error: any Error) -> Bool {
         // AVError has no operationStopped member; -11850 is the raw code.
-        // -1008 resource unavailable is the proxy surfacing an upstream
-        // playlist 403 (CB session/token expiry): the proxy evicts its
-        // playlist cache on 403, so reinstalling refetches fresh; if the
-        // master itself is single-use-spent, the host recovery ladder
-        // then re-resolves play args for a brand-new master.
+        // -1008 (proxy upstream playlist 403) is NOT retried here:
+        // reinstalling refetches the same single-use master, which
+        // 403s again (session_duplicated) and only delays the host
+        // recovery ladder re-minting a fresh master via the plugin.
         let nsError = error as NSError
-        if nsError.domain == AVFoundationErrorDomain && nsError.code == -11850 { return true }
-        return nsError.domain == NSURLErrorDomain
-            && nsError.code == URLError.resourceUnavailable.rawValue
+        return nsError.domain == AVFoundationErrorDomain && nsError.code == -11850
     }
     /// "Operation Stopped" alone is undiagnosable on a phone screenshot;
     /// carry the AVFoundation code and last HTTP status from the error log.

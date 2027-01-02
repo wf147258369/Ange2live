@@ -155,7 +155,15 @@ public final class KSVLCPlayer: NSObject, @unchecked Sendable, MediaPlayerProtoc
         readyNotified = false
         player.delegate = nil
         player.drawable = nil
-        player.stop()
+        // libvlc stop is synchronous and can block/crash on the main
+        // thread during room exit, especially with the drawable
+        // already detached. Stop on a background queue and keep the
+        // player alive past the async stop.
+        let retiringPlayer = player
+        Self.retire(retiringPlayer)
+        DispatchQueue.global(qos: .utility).async {
+            retiringPlayer.stop()
+        }
         loadState = .idle
         playbackState = .stopped
     }

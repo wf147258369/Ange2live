@@ -124,6 +124,9 @@ extension KSPlayerLayerDelegate {
         if options.isAutoPlay { prepareToPlay() }
     }
     open func change(state: KSPlayerState) {
+        // Redundant publishes during teardown rebuild host trees
+        // mid-dismissal; only real transitions notify.
+        guard self.state != state else { return }
         self.state = state
         delegate?.player(layer: self, state: state)
     }

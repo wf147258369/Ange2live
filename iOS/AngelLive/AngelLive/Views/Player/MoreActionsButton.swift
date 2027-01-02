@@ -95,9 +95,12 @@ struct MoreActionsButton: View {
                                            url: url,
                                            headers: viewModel.currentRecordingHeaders,
                                            userAgent: viewModel.currentRecordingUserAgent)
+                        } else {
+                            // Never a silent no-op / greyed-out mystery:
+                            // say why recording cannot start yet.
+                            LiveRecorder.shared.lastMessage = "还没拿到流，等播放出来再录"
                         }
                     }
-                    .disabled(viewModel.currentPlayURL == nil)
                 }
 
                 if let onRefreshPlayback {
