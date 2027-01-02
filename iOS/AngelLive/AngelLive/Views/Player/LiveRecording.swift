@@ -1028,6 +1028,7 @@ struct LiveRecordingsView: View {
 
     var body: some View {
         List {
+            VPSRecordingsSection(onDownloaded: reload)
             if isRecording {
                 Section { LiveRecordingNowRow(onStop: reloadSoon) }
             }

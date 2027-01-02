@@ -328,8 +328,15 @@ struct PlatformLoginWebSheet: View {
         if loginFlow.deferValidationWhileLoginFormVisible == true {
             let script = """
             (() => {
-              if (!document.querySelector('input[type="password"]')) return false;
-              return !/logout/i.test(document.documentElement.innerHTML);
+              const html = document.documentElement.innerHTML;
+              // 已登录标记出现就不 defer:会员页 HTML 里可能还藏着登录表单,
+              // 只看密码框存在会永远不校验、底部一直显示还没登录(实测)。
+              if (/log(out|off)|Member Center|Account Bank|Personal Information/i.test(html)) return false;
+              const pw = document.querySelector('input[type="password"]');
+              if (!pw) return false;
+              const r = pw.getBoundingClientRect();
+              const cs = getComputedStyle(pw);
+              return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
             })()
             """
             currentWebView.evaluateJavaScript(script) { result, _ in

@@ -103,6 +103,20 @@ struct MoreActionsButton: View {
                     }
                 }
 
+                if room.liveType.rawValue == "custom_chaturbate_live"
+                    || room.liveType.rawValue == "custom_stripchat_live" {
+                    Button("VPS 录制", systemImage: "server.rack") {
+                        VPSClient.startFromRoom(
+                            liveType: room.liveType.rawValue,
+                            name: room.userName.isEmpty ? room.roomId : room.userName)
+                    }
+                    Button("停止 VPS 录制", systemImage: "stop.circle") {
+                        VPSClient.stopFromRoom(
+                            liveType: room.liveType.rawValue,
+                            name: room.userName.isEmpty ? room.roomId : room.userName)
+                    }
+                }
+
                 if let onRefreshPlayback {
                     Button("刷新直播") {
                         onRefreshPlayback()

@@ -390,44 +390,61 @@
     }
     return out;
   }
+  function unwrapRestream(url) {
+    var m = asString(url).match(/[?&]url=([^&]+)/);
+    if (!m) return "";
+    try { return decodeURIComponent(m[1]); } catch (e) { return ""; }
+  }
+  async function probeVariant(url, headers) {
+    try {
+      var text = await requestText("variant_playlist", url, "application/vnd.apple.mpegurl,*/*", headers);
+      return text.indexOf("#EXTM3U") !== -1 && text.indexOf("MOUFLON-ADVERT") === -1;
+    } catch (e) { return false; }
+  }
   async function buildQualitys(roomId, masterUrl, headers) {
     var qualitys = [{
       roomId: roomId, title: "原画", qn: 10000, url: masterUrl,
       liveCodeType: "m3u8", liveType: LIVE_TYPE, userAgent: UA, headers: headers
     }];
+    var variants = [];
     try {
       var text = await requestText("master_playlist", masterUrl, "application/vnd.apple.mpegurl,*/*", headers);
       if (text.indexOf("#EXT-X-STREAM-INF") === -1) return qualitys;
-      var variants = parseVariants(masterUrl, text);
-      for (var i = 0; i < variants.length; i += 1) {
-        var v = variants[i];
-        qualitys.push({
-          roomId: roomId,
-          title: v.height ? v.height + "p" : Math.round(v.bandwidth / 1000) + "kbps",
-          qn: v.height || Math.round(v.bandwidth / 1000),
-          url: v.url, liveCodeType: "m3u8", liveType: LIVE_TYPE, userAgent: UA, headers: headers
-        });
+      variants = parseVariants(masterUrl, text);
+    } catch (e) { return qualitys; }
+    if (!variants.length) return qualitys;
+    // 按房间差异实测(2027-01-02):一半房间变体 200 能播,一半房间
+    // 所有档位直连/代理都 403(模型地区/付费限制),auto master 变体
+    // 是 mouflon 广告假流。直连地址(解包 restream 的 url 参数,带
+    // pkey)用手机自己 IP 拉,代理作备用;探活都 403 就明确报错,
+    // 不让播放器一直正在连接。
+    var direct = [], proxy = [];
+    for (var i = 0; i < variants.length; i += 1) {
+      var v = variants[i];
+      var label = v.height ? v.height + "p" : Math.round(v.bandwidth / 1000) + "kbps";
+      var qn = v.height || Math.round(v.bandwidth / 1000);
+      var inner = unwrapRestream(v.url);
+      if (inner && inner !== v.url) {
+        direct.push({ roomId: roomId, title: label, qn: qn, url: inner,
+          liveCodeType: "m3u8", liveType: LIVE_TYPE, userAgent: UA, headers: headers });
+        proxy.push({ roomId: roomId, title: "备用 " + label, qn: qn, url: v.url,
+          liveCodeType: "m3u8", liveType: LIVE_TYPE, userAgent: UA, headers: headers });
+      } else {
+        direct.push({ roomId: roomId, title: label, qn: qn, url: v.url,
+          liveCodeType: "m3u8", liveType: LIVE_TYPE, userAgent: UA, headers: headers });
       }
-    } catch (e) { /* 拉不到档位只给原画 */ }
-    // Restream master URL has no .m3u8 suffix; AVPlayer/proxy can
-    // reject the extensionless playlist while variant URLs (real
-    // .m3u8 inside) play. When variants exist, drop the master and
-    // label the highest variant 原画.
-    if (qualitys.length > 1 && masterUrl.toLowerCase().indexOf(".m3u8") === -1) {
-      qualitys = qualitys.filter(function (q) { return q.qn !== 10000; });
-      qualitys.sort(function (a, b) { return b.qn - a.qn; });
-      if (qualitys.length) qualitys[0].title = "原画 " + qualitys[0].title;
-      return qualitys;
     }
-    // 原画 (adaptive master) first, then variants highest-first so the
-    // top quality is right under 原画 in the switcher instead of buried
-    // below 720/480 (主人: 画质切换怎么没有最高清的).
-    qualitys.sort(function(a,b){
-      if (a.qn === 10000) return -1;
-      if (b.qn === 10000) return 1;
-      return b.qn - a.qn;
-    });
-    return qualitys;
+    direct.sort(function (a, b) { return b.qn - a.qn; });
+    proxy.sort(function (a, b) { return b.qn - a.qn; });
+    if (direct.length) direct[0].title = "原画 " + direct[0].title;
+    var directOk = direct.length ? await probeVariant(direct[0].url, headers) : false;
+    if (directOk) return direct.concat(proxy);
+    var proxyOk = proxy.length ? await probeVariant(proxy[0].url, headers) : false;
+    if (proxyOk) {
+      proxy[0].title = "原画 " + proxy[0].title.replace("备用 ", "");
+      return proxy.concat(direct);
+    }
+    raiseError("BLOCKED", "这个房间的流被限制了（403），换个房间试试", { api: "playback", roomId: roomId, httpStatus: "403" });
   }
 
   var plugin = {
@@ -504,7 +521,7 @@
         }
       }
       if (!url) raiseError("NOT_LIVE", "她没开播", { api: "playback", roomId: roomId });
-      var headers = { "Referer": BASE + "/zh/stream/" + roomId };
+      var headers = { "Referer": "https://zh.stripchat.com/" + roomId };
       return [{ cdn: "默认线路", qualitys: await buildQualitys(roomId, url, headers) }];
     },
 

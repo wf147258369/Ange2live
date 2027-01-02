@@ -116,8 +116,13 @@
         var hasLoginForm=/USER_PASSWORD/.test(html)&&/CHIMG/.test(html);
         var isMemberPage=/PUT=up_bank|PUT=up_edit|PUT=mailbox/.test(html);
         // 已登录页可能仍带侧栏小登录框,不能只看登录表单;登出链接出现即真登录。
-        var hasLogout=/PUT=(?:up_)?logout|logout\.phtml/i.test(html);
-        var loggedIn=hasLogout||(isMemberPage&&!hasLoginForm);
+        var hasLogout=/PUT=[a-z_]*log(?:out|off)|log(?:out|off)\.phtml/i.test(html);
+        // 会员专区页标记(匿名页没有):Member Center/Account Bank/
+        // Personal Information,或账号栏 LV数字+[ 。会员页 HTML 里
+        // 可能还带登录表单,不能只靠 hasLoginForm 否定(主人实测已登
+        // 进会员专区底部还显示还没登录)。
+        var hasMemberMark=/Member Center|Account Bank|Personal Information/i.test(html)||/LV\d{5,}\s*\[/.test(html);
+        var loggedIn=hasLogout||hasMemberMark||(isMemberPage&&!hasLoginForm);
         return{state:loggedIn?"valid":"invalid",loggedIn:loggedIn,valid:loggedIn,
           status:loggedIn?"logged_in":"anonymous",
           message:loggedIn?"已登录":"还没登录，在插件设置里登录 173live 后自动保存"};
