@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "generatedAt": "2027-01-02T11:35:00Z",
-  "sourceName": "CB/ST/FC2 自定义订阅源",
+  "sourceName": "CB/ST/FC2/Fansly/OnlyFans/173 自定义订阅源",
   "plugins": [
     {
       "pluginId": "chaturbate_live",
@@ -189,6 +189,273 @@
       "iosIcon": "assets/live_card_fc2_live.png",
       "tvosIcon": "assets/live_card_fc2_live.png",
       "macosIcon": "assets/live_card_fc2_live.png"
+    },
+    {
+      "apiVersion": 1,
+      "auth": {
+        "credentialKinds": [
+          "cookie"
+        ],
+        "required": false,
+        "supportsStatusCheck": false,
+        "supportsValidation": false
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "reason": "暂未接入弹幕",
+          "status": "unavailable"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "免费房可播，关注/订阅房需登录",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.0：初始版本，带登录入口（宿主网页登录，请求带平台 cookie），只播账号能看的，不绕付费墙"
+      ],
+      "displayName": "Fansly直播",
+      "entry": "index.js",
+      "hostBehavior": {
+        "externalRoomURLTemplate": "https://fansly.com/live/{roomId}"
+      },
+      "liveTypes": [
+        "custom_fansly_live"
+      ],
+      "loginFlow": {
+        "authSignalCookies": [],
+        "cookieDomains": [
+          ".fansly.com"
+        ],
+        "kind": "webview",
+        "loginURL": "https://fansly.com/login",
+        "requiredCookieHint": "网页登录",
+        "successCookieNames": [],
+        "successURLKeyword": "fansly.com",
+        "websiteHost": "fansly.com"
+      },
+      "platformDescription": "Fansly 直播，登录后列关注在播与 HLS 播放",
+      "pluginId": "fansly_live",
+      "preloadScripts": [],
+      "shareResolve": {
+        "hosts": [
+          "fansly.com"
+        ],
+        "keywords": [
+          "fansly"
+        ]
+      },
+      "version": "1.0.0",
+      "platform": "fansly_live",
+      "platformName": "Fansly直播",
+      "zipURL": "https://muse.ai/files/1509587642245796/1173130538831420/prz2rh2msbfttnv3bfnge8e3/fansly_live-1.0.0.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/1173130538831420/prz2rh2msbfttnv3bfnge8e3/fansly_live-1.0.0.zip"
+      ],
+      "sha256": "d51561fdfd8a1341c4424576f9b561e7b1a14d3c0fdf85cdc322fbbea0f895f0",
+      "visibility": "public",
+      "icon": "assets/live_card_fansly_live.png",
+      "iosIcon": "assets/live_card_fansly_live.png",
+      "tvosIcon": "assets/live_card_fansly_live.png",
+      "macosIcon": "assets/live_card_fansly_live.png"
+    },
+    {
+      "apiVersion": 1,
+      "auth": {
+        "credentialKinds": [
+          "cookie"
+        ],
+        "required": false,
+        "supportsStatusCheck": false,
+        "supportsValidation": false
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "reason": "暂未接入弹幕",
+          "status": "unavailable"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "列表公开，进房需会员登录扣点",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.0：初始版本，带登录入口（宿主网页登录，请求带平台 cookie），只播账号能看的，不绕付费墙"
+      ],
+      "displayName": "173live",
+      "entry": "index.js",
+      "hostBehavior": {
+        "externalRoomURLTemplate": "https://www.live173.com/index.phtml?FID=10000"
+      },
+      "liveTypes": [
+        "custom_live173_live"
+      ],
+      "loginFlow": {
+        "authSignalCookies": [],
+        "cookieDomains": [
+          ".live173.com"
+        ],
+        "kind": "webview",
+        "loginURL": "https://www.live173.com/index.phtml?PUT=up_logon&FID=10000",
+        "requiredCookieHint": "网页登录",
+        "successCookieNames": [],
+        "successURLKeyword": "live173.com",
+        "websiteHost": "live173.com"
+      },
+      "platformDescription": "173live（台湾）直播，房间列表与登录进房播放",
+      "pluginId": "live173_live",
+      "preloadScripts": [],
+      "shareResolve": {
+        "hosts": [
+          "live173.com",
+          "173live.com"
+        ],
+        "keywords": [
+          "live173",
+          "173live"
+        ]
+      },
+      "version": "1.0.0",
+      "platform": "live173_live",
+      "platformName": "173live",
+      "zipURL": "https://muse.ai/files/1509587642245796/1760839218744955/vr002869gin7wd3f452snhrr/live173_live-1.0.0.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/1760839218744955/vr002869gin7wd3f452snhrr/live173_live-1.0.0.zip"
+      ],
+      "sha256": "813b7793efdc8b09add320af63feb9d37e31be8774133d86b2312e2c0e7771a0",
+      "visibility": "public",
+      "icon": "assets/live_card_live173_live.png",
+      "iosIcon": "assets/live_card_live173_live.png",
+      "tvosIcon": "assets/live_card_live173_live.png",
+      "macosIcon": "assets/live_card_live173_live.png"
+    },
+    {
+      "apiVersion": 1,
+      "auth": {
+        "credentialKinds": [
+          "cookie"
+        ],
+        "required": false,
+        "supportsStatusCheck": false,
+        "supportsValidation": false
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "reason": "暂未接入弹幕",
+          "status": "unavailable"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "需登录，订阅内容只播账号能看的",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.0：初始版本，带登录入口（宿主网页登录，请求带平台 cookie），只播账号能看的，不绕付费墙"
+      ],
+      "displayName": "OnlyFans直播",
+      "entry": "index.js",
+      "hostBehavior": {
+        "externalRoomURLTemplate": "https://onlyfans.com/{roomId}"
+      },
+      "liveTypes": [
+        "custom_onlyfans_live"
+      ],
+      "loginFlow": {
+        "authSignalCookies": [
+          "sess"
+        ],
+        "cookieDomains": [
+          ".onlyfans.com"
+        ],
+        "kind": "webview",
+        "loginURL": "https://onlyfans.com",
+        "requiredCookieHint": "网页登录",
+        "successCookieNames": [
+          "sess"
+        ],
+        "successURLKeyword": "onlyfans.com",
+        "websiteHost": "onlyfans.com"
+      },
+      "platformDescription": "OnlyFans 直播，登录后列正在直播与 HLS 播放",
+      "pluginId": "onlyfans_live",
+      "preloadScripts": [],
+      "shareResolve": {
+        "hosts": [
+          "onlyfans.com"
+        ],
+        "keywords": [
+          "onlyfans"
+        ]
+      },
+      "version": "1.0.0",
+      "platform": "onlyfans_live",
+      "platformName": "OnlyFans直播",
+      "zipURL": "https://muse.ai/files/1509587642245796/4184553478347177/s1y7j07lhize3bvzarauhhn6/onlyfans_live-1.0.0.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/4184553478347177/s1y7j07lhize3bvzarauhhn6/onlyfans_live-1.0.0.zip"
+      ],
+      "sha256": "06035f385a736d4dd21f21590c745aaf4fd009dde7f9cbf81621ec854cd108f1",
+      "visibility": "public",
+      "icon": "assets/live_card_onlyfans_live.png",
+      "iosIcon": "assets/live_card_onlyfans_live.png",
+      "tvosIcon": "assets/live_card_onlyfans_live.png",
+      "macosIcon": "assets/live_card_onlyfans_live.png"
     }
   ]
 }
