@@ -387,6 +387,10 @@ final class LiveRecorder: ObservableObject {
             // proxy buffers unknown URLs whole, which would stall an
             // endless direct stream); playlists then switch to the
             // proxy, direct streams keep flowing from the probe.
+            // Never auto-stop: probe/stream failures (background
+            // suspension, proxy restart, CDN drop) reconnect and
+            // keep recording until 主人 stops it manually.
+            while !Task.isCancelled {
             do {
                 let (stream, resp) = try await session.bytes(
                     for: request(url, headers: merged, userAgent: nil))
@@ -427,9 +431,10 @@ final class LiveRecorder: ObservableObject {
                     await write(buffer)
                 }
             } catch {
-                if !Task.isCancelled {
-                    await finish(generation: gen, message: "录像失败，流被拦了")
-                }
+                if Task.isCancelled { break }
+            }
+            if Task.isCancelled { break }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
         try? handle.close()
@@ -759,8 +764,15 @@ struct LiveRecordingBadge: View {
             let size = geometry.size
             Group {
                 if recorder.isRecording {
+                    // Gesture/contentShape BEFORE .position: position()
+                    // expands the view to fill the whole player area,
+                    // so a Capsule contentShape after it made the
+                    // entire screen the capsule's hit area -- tapping
+                    // anywhere blank stopped the recording and the
+                    // capsule vanished (主人录屏). Only the capsule
+                    // itself may receive this gesture; taps elsewhere
+                    // must neither stop recording nor hide it.
                     capsule
-                        .position(clampedCentre(in: size))
                         .contentShape(Capsule())
                         // One gesture decides: a real drag moves the
                         // capsule and must NOT stop recording; only a
@@ -768,7 +780,7 @@ struct LiveRecordingBadge: View {
                         // tap+drag fired the tap on drag end, so every
                         // move attempt stopped the recording.
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                 .onChanged { value in
                                     if dragStartedAt == nil { dragStartedAt = Date() }
                                     dragOffset = value.translation
@@ -799,6 +811,7 @@ struct LiveRecordingBadge: View {
                                     }
                                 }
                         )
+                        .position(clampedCentre(in: size))
                 }
             }
             .frame(width: size.width, height: size.height)
