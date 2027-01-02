@@ -42,7 +42,7 @@ final class LiveRecorder: ObservableObject {
     // URLSession.AsyncBytes iteration, so a stopped recording could
     // keep downloading (and keep the file open) indefinitely.
     private var session: URLSession? = nil
-    private var started: Date? = nil
+    private(set) var started: Date? = nil
     private var timer: Timer? = nil
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     // Bumped on every start/stop so a retired run can never clear or
@@ -533,13 +533,18 @@ struct LiveRecordingBadge: View {
     }
 
     private var capsule: some View {
-        HStack(spacing: 6) {
-            Circle().fill(.red).frame(width: 8, height: 8)
-                .opacity(blink ? 0.25 : 1)
-            Text("录制中 \(recorder.statusText)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .monospacedDigit()
+        // TimelineView drives the clock: relying on the recorder's
+        // @Published seconds left the capsule stuck at 00:00 on
+        // device (recording itself worked, display never ticked).
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: 6) {
+                Circle().fill(.red).frame(width: 8, height: 8)
+                    .opacity(blink ? 0.25 : 1)
+                Text("录制中 \(elapsedText(at: context.date))")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Color.black.opacity(0.55), in: Capsule())
@@ -549,6 +554,13 @@ struct LiveRecordingBadge: View {
             withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { blink = true }
         }
         .onDisappear { blink = false }
+    }
+
+    private func elapsedText(at date: Date) -> String {
+        let elapsed = recorder.started.map { max(0, Int(date.timeIntervalSince($0))) }
+            ?? recorder.seconds
+        return String(format: "%02d:%02d · %.1fMB", elapsed / 60, elapsed % 60,
+                      Double(recorder.bytes) / 1_048_576)
     }
 
     private func clampedCentre(in size: CGSize) -> CGPoint {
