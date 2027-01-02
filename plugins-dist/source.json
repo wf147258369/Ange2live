@@ -1,6 +1,6 @@
 {
   "apiVersion": 1,
-  "generatedAt": "2027-01-02T11:35:00Z",
+  "generatedAt": "2027-01-02T13:10:55Z",
   "sourceName": "CB/ST/FC2/Fansly/OnlyFans/173 自定义订阅源",
   "plugins": [
     {
@@ -284,8 +284,8 @@
           "cookie"
         ],
         "required": false,
-        "supportsStatusCheck": false,
-        "supportsValidation": false
+        "supportsStatusCheck": true,
+        "supportsValidation": true
       },
       "capabilities": {
         "categories": {
@@ -317,6 +317,7 @@
         }
       },
       "changelog": [
+        "1.0.1：修登录后仍显示未登录，authSignalCookies 补 PHPSESSID 并加 validateCredential 查会员页确认真登录才保存",
         "1.0.0：初始版本，带登录入口（宿主网页登录，请求带平台 cookie），只播账号能看的，不绕付费墙"
       ],
       "displayName": "173live",
@@ -328,14 +329,18 @@
         "custom_live173_live"
       ],
       "loginFlow": {
-        "authSignalCookies": [],
+        "authSignalCookies": [
+          "PHPSESSID"
+        ],
         "cookieDomains": [
           ".live173.com"
         ],
         "kind": "webview",
         "loginURL": "https://www.live173.com/index.phtml?PUT=up_logon&FID=10000",
-        "requiredCookieHint": "网页登录",
-        "successCookieNames": [],
+        "requiredCookieHint": "网页登录（PHPSESSID）",
+        "successCookieNames": [
+          "PHPSESSID"
+        ],
         "successURLKeyword": "live173.com",
         "websiteHost": "live173.com"
       },
@@ -352,14 +357,14 @@
           "173live"
         ]
       },
-      "version": "1.0.0",
+      "version": "1.0.1",
       "platform": "live173_live",
       "platformName": "173live",
-      "zipURL": "https://muse.ai/files/1509587642245796/1760839218744955/vr002869gin7wd3f452snhrr/live173_live-1.0.0.zip",
+      "zipURL": "https://muse.ai/files/1509587642245796/2168246800533451/k8qwmz71mx4vk00vvk064upv/live173_live-1.0.1.zip",
       "zipURLs": [
-        "https://muse.ai/files/1509587642245796/1760839218744955/vr002869gin7wd3f452snhrr/live173_live-1.0.0.zip"
+        "https://muse.ai/files/1509587642245796/2168246800533451/k8qwmz71mx4vk00vvk064upv/live173_live-1.0.1.zip"
       ],
-      "sha256": "813b7793efdc8b09add320af63feb9d37e31be8774133d86b2312e2c0e7771a0",
+      "sha256": "8da9e2352dd3c79f41252d276d2b2f22653112b05cfbc01b265529c0b439dbc8",
       "visibility": "public",
       "icon": "assets/live_card_live173_live.png",
       "iosIcon": "assets/live_card_live173_live.png",

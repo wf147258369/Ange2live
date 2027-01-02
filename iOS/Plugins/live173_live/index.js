@@ -104,6 +104,28 @@
       if(!raw)raiseError("INVALID_ARGS","缺少分享链接或房间号",{field:"shareCode"});
       var m=raw.match(/(?:live173\.com|173live\.com)[^\d]*(\d{4,})/i);if(!m)return null;return synthetic(m[1]);
     }
+    // The site only sets PHPSESSID, and it sets it for anonymous
+    // visitors too, so the cookie name alone cannot prove login.
+    // The host polls for PHPSESSID, then validateCredential fetches
+    // the member page with the candidate cookie: anonymous sessions
+    // get the login form (USER_PASSWORD + CHIMG inputs) embedded,
+    // logged-in sessions do not. Only then does the host save it.
+    ,async getCredentialStatus(){
+      try{
+        var html=await request("credential_status",BASE+"/index.phtml?PUT=up_bank&FID=10000","GET",null,{"Accept":"text/html"});
+        var hasLoginForm=/name='USER_PASSWORD'\s+type='password'/i.test(html)&&/name='CHIMG'/i.test(html);
+        var isMemberPage=/PUT=up_bank|PUT=up_edit|PUT=mailbox/.test(html);
+        var loggedIn=isMemberPage&&!hasLoginForm;
+        return{state:loggedIn?"valid":"invalid",loggedIn:loggedIn,valid:loggedIn,
+          status:loggedIn?"logged_in":"anonymous",
+          message:loggedIn?"已登录":"还没登录，在插件设置里登录 173live 后自动保存"};
+      }catch(e){
+        return{state:"invalid",loggedIn:false,valid:false,status:"unknown",message:"登录状态查不到，请稍后重试"};
+      }
+    }
+    ,async validateCredential(){
+      return await plugin.getCredentialStatus();
+    }
     ,async getDanmaku(){return{args:{},headers:null}}
   };
   globalThis.LiveParsePlugin=plugin;
