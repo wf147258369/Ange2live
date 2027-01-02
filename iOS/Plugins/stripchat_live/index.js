@@ -281,6 +281,13 @@
   async function extractM3u8(roomId) {
     var html = await requestText("room_page", BASE + "/zh/stream/" + encodeURIComponent(roomId), "text/html,application/xhtml+xml");
     var clean = html.split("\\/").join("/").split("\\u0026").join("&").split("&amp;").join("&");
+    // Restream master has no .m3u8 suffix (…/stripchat/<name>?sn=<id>),
+    // so the .m3u8 regex below misses it and playback died for rooms
+    // outside the first list pages (tag pages). Build it from sn.
+    var snMatch = clean.match(new RegExp("restream\\.chaturbateme\\.com/stripchat/" + roomId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\?sn=(\\d+)", "i"))
+      || clean.match(/[?&]sn=(\d{5,})/)
+      || clean.match(/thumbs\/\d+\/(\d{5,})/);
+    if (snMatch) return "https://restream.chaturbateme.com/stripchat/" + roomId + "?sn=" + snMatch[1];
     var re = /https:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/g;
     var urls = [];
     var m;
@@ -402,6 +409,16 @@
         });
       }
     } catch (e) { /* 拉不到档位只给原画 */ }
+    // Restream master URL has no .m3u8 suffix; AVPlayer/proxy can
+    // reject the extensionless playlist while variant URLs (real
+    // .m3u8 inside) play. When variants exist, drop the master and
+    // label the highest variant 原画.
+    if (qualitys.length > 1 && masterUrl.toLowerCase().indexOf(".m3u8") === -1) {
+      qualitys = qualitys.filter(function (q) { return q.qn !== 10000; });
+      qualitys.sort(function (a, b) { return b.qn - a.qn; });
+      if (qualitys.length) qualitys[0].title = "原画 " + qualitys[0].title;
+      return qualitys;
+    }
     // 原画 (adaptive master) first, then variants highest-first so the
     // top quality is right under 原画 in the switcher instead of buried
     // below 720/480 (主人: 画质切换怎么没有最高清的).
@@ -469,9 +486,21 @@
       var url = "";
       try { url = await extractM3u8(roomId); } catch (e) { url = ""; }
       if (!url) {
-        var all = await fetchStreams(6, 0);
-        for (var i = 0; i < all.length; i += 1) {
-          if (all[i].name.toLowerCase() === roomId.toLowerCase() && all[i].m3u8) { url = all[i].m3u8; break; }
+        // Tag-category rooms can rank far below the first pages;
+        // scan 2000 rooms in parallel batches before giving up.
+        for (var p0 = 0; p0 < 20 && !url; p0 += 5) {
+          var batch = [];
+          for (var q = p0; q < p0 + 5; q += 1) {
+            batch.push(fetchStreams(1, q * 100).catch(function () { return []; }));
+          }
+          var pages = await Promise.all(batch);
+          for (var pi = 0; pi < pages.length && !url; pi += 1) {
+            for (var i = 0; i < pages[pi].length; i += 1) {
+              if (pages[pi][i].name.toLowerCase() === roomId.toLowerCase() && pages[pi][i].m3u8) {
+                url = pages[pi][i].m3u8; break;
+              }
+            }
+          }
         }
       }
       if (!url) raiseError("NOT_LIVE", "她没开播", { api: "playback", roomId: roomId });
