@@ -1288,19 +1288,21 @@ struct LiveRecordingPlayer: View {
 
 private struct RecordingAVView: UIViewRepresentable {
     let player: AVPlayer
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> RecordingAVUIView {
+        let view = RecordingAVUIView()
         view.backgroundColor = .black
-        let layer = AVPlayerLayer(player: player)
-        layer.videoGravity = .resizeAspect
-        layer.frame = view.bounds
-        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        view.layer.addSublayer(layer)
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) {
-        (view.layer.sublayers?.first as? AVPlayerLayer)?.player = player
+    func updateUIView(_ view: RecordingAVUIView, context: Context) {
+        view.playerLayer.player = player
     }
+}
+
+private final class RecordingAVUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
 
