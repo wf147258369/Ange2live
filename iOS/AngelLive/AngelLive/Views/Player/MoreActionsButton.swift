@@ -104,16 +104,21 @@ struct MoreActionsButton: View {
                 }
 
                 if room.liveType.rawValue == "custom_chaturbate_live"
-                    || room.liveType.rawValue == "custom_stripchat_live" {
+                    || room.liveType.rawValue == "custom_stripchat_live"
+                    || room.liveType.rawValue.contains("douyu")
+                    || room.liveType.rawValue.contains("douyin") {
+                    // 斗鱼/抖音用房间号(roomId),CB/ST 用主播名
+                    let vpsName = (room.liveType.rawValue.contains("douyu")
+                        || room.liveType.rawValue.contains("douyin"))
+                        ? room.roomId
+                        : (room.userName.isEmpty ? room.roomId : room.userName)
                     Button("VPS 录制", systemImage: "server.rack") {
                         VPSClient.startFromRoom(
-                            liveType: room.liveType.rawValue,
-                            name: room.userName.isEmpty ? room.roomId : room.userName)
+                            liveType: room.liveType.rawValue, name: vpsName)
                     }
                     Button("停止 VPS 录制", systemImage: "stop.circle") {
                         VPSClient.stopFromRoom(
-                            liveType: room.liveType.rawValue,
-                            name: room.userName.isEmpty ? room.roomId : room.userName)
+                            liveType: room.liveType.rawValue, name: vpsName)
                     }
                 }
 

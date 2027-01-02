@@ -175,8 +175,14 @@ enum VPSClient {
         case "custom_stripchat_live":
             platform = "st"; target = "https://stripchat.com/\(name)"
         default:
-            LiveRecorder.shared.lastMessage = "VPS 录制只支持 CB/ST 房间"
-            return
+            if liveType.contains("douyu") {
+                platform = "douyu"; target = "https://www.douyu.com/\(name)"
+            } else if liveType.contains("douyin") {
+                platform = "douyin"; target = "https://live.douyin.com/\(name)"
+            } else {
+                LiveRecorder.shared.lastMessage = "VPS 录制只支持 CB/ST/斗鱼/抖音房间"
+                return
+            }
         }
         guard VPSRecorderSettings.isConfigured else {
             LiveRecorder.shared.lastMessage = "先在设置里填 VPS 服务器地址和密钥"
@@ -199,8 +205,12 @@ enum VPSClient {
         case "custom_chaturbate_live": prefix = "cb"
         case "custom_stripchat_live": prefix = "st"
         default:
-            LiveRecorder.shared.lastMessage = "VPS 录制只支持 CB/ST 房间"
-            return
+            if liveType.contains("douyu") { prefix = "douyu" }
+            else if liveType.contains("douyin") { prefix = "douyin" }
+            else {
+                LiveRecorder.shared.lastMessage = "VPS 录制只支持 CB/ST/斗鱼/抖音房间"
+                return
+            }
         }
         Task { @MainActor in
             do {
