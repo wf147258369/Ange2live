@@ -155,7 +155,7 @@ struct PlayerContentView: View {
                 maxHeight: isVerticalLiveMode ? .infinity : nil,
                 alignment: .center
             )
-            .background(usesExpandedLayout || isFullscreen ? Color.black : Color.clear)
+            .background(Color.black) // 播放器里面一律黑底,主人说原来背景不行
             .overlay {
                 // Full-area overlay: the badge positions/drags itself
                 // (stored normalised centre) inside the player area.

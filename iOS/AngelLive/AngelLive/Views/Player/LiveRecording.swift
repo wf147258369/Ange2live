@@ -1001,6 +1001,30 @@ struct LiveRecordingsView: View {
     @State private var message: String? = nil
     @State private var selecting = false
     @State private var selected: Set<URL> = []
+    // 标签:文件名 -> 标签列表,存 Recordings/recording-tags.json
+    @State private var tagMap: [String: [String]] = [:]
+    @State private var filterTag: String? = nil
+    @State private var tagEditingURLs: [URL] = []
+    private static let untaggedFilter = "\u{0}untagged"
+
+    private var allTags: [(tag: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for item in items {
+            for tag in tagMap[item.url.lastPathComponent] ?? [] {
+                counts[tag, default: 0] += 1
+            }
+        }
+        return counts.map { (tag: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tag < $1.tag }
+    }
+
+    private var filteredItems: [LiveRecordingFile] {
+        guard let filterTag else { return items }
+        if filterTag == Self.untaggedFilter {
+            return items.filter { (tagMap[$0.url.lastPathComponent] ?? []).isEmpty }
+        }
+        return items.filter { (tagMap[$0.url.lastPathComponent] ?? []).contains(filterTag) }
+    }
 
     var body: some View {
         List {
@@ -1013,8 +1037,16 @@ struct LiveRecordingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Section("共 \(items.count) 个 · \(totalSize)") {
-                    ForEach(items) { item in
+                Section {
+                    tagFilterBar
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                }
+                Section("共 \(filteredItems.count) 个 · \(totalSize)") {
+                    if filteredItems.isEmpty {
+                        Text("这个标签下还没录像")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(filteredItems) { item in
                         HStack(spacing: 12) {
                             if selecting {
                                 Image(systemName: selected.contains(item.url)
@@ -1028,6 +1060,20 @@ struct LiveRecordingsView: View {
                                 Text("\(item.date.formatted(date: .abbreviated, time: .shortened)) · \(String(format: "%.1fMB", Double(item.size) / 1_048_576))")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
+                                let tags = tagMap[item.url.lastPathComponent] ?? []
+                                if !tags.isEmpty {
+                                    HStack(spacing: 4) {
+                                        ForEach(tags, id: \.self) { tag in
+                                            Text(tag)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.orange)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                        }
+                                    }
+                                    .lineLimit(1)
+                                }
                             }
                             Spacer()
                             ShareLink(item: item.url) {
@@ -1042,20 +1088,27 @@ struct LiveRecordingsView: View {
                             } else { playing = item }
                         }
                         .contextMenu {
+                            Button { tagEditingURLs = [item.url] } label: {
+                                Label("打标签", systemImage: "tag")
+                            }
                             Button { saveToAlbum(item) } label: {
                                 Label("存到相册", systemImage: "square.and.arrow.down")
                             }
                             Button(role: .destructive) {
-                                try? FileManager.default.removeItem(at: item.url)
-                                reload()
+                                deleteItems([item.url])
                             } label: {
                                 Label("删掉", systemImage: "trash")
                             }
                         }
+                        .swipeActions(edge: .leading) {
+                            Button { tagEditingURLs = [item.url] } label: {
+                                Label("标签", systemImage: "tag")
+                            }
+                            .tint(.orange)
+                        }
                         .swipeActions {
                             Button(role: .destructive) {
-                                try? FileManager.default.removeItem(at: item.url)
-                                reload()
+                                deleteItems([item.url])
                             } label: { Label("删掉", systemImage: "trash") }
                         }
                     }
@@ -1083,9 +1136,18 @@ struct LiveRecordingsView: View {
             HStack(spacing: 10) {
                 storageBar
                 if selecting {
+                    Button {
+                        tagEditingURLs = Array(selected)
+                    } label: {
+                        Label("打标签 (\(selected.count))", systemImage: "tag")
+                            .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(Color.orange, in: Capsule())
+                    }
+                    .disabled(selected.isEmpty)
                     Button(role: .destructive) {
-                        for url in selected { try? FileManager.default.removeItem(at: url) }
-                        selected = []; selecting = false; reload()
+                        deleteItems(Array(selected))
+                        selected = []; selecting = false
                     } label: {
                         Label("删除 (\(selected.count))", systemImage: "trash")
                             .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -1102,6 +1164,23 @@ struct LiveRecordingsView: View {
         .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .fullScreenCover(item: $playing) { item in
             LiveRecordingPlayer(file: item)
+        }
+        .sheet(isPresented: Binding(
+            get: { !tagEditingURLs.isEmpty },
+            set: { if !$0 { tagEditingURLs = [] } }
+        )) {
+            RecordingTagEditView(
+                urls: tagEditingURLs,
+                tagMap: tagMap,
+                allTags: allTags.map(\.tag)
+            ) { updated in
+                tagMap = updated
+                saveTags()
+                if let filterTag, filterTag != Self.untaggedFilter,
+                   !allTags.contains(where: { $0.tag == filterTag }) {
+                    self.filterTag = nil
+                }
+            }
         }
         .alert("录像", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
@@ -1132,6 +1211,63 @@ struct LiveRecordingsView: View {
         return values?.volumeAvailableCapacityForImportantUsage
     }
 
+    private var tagFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip("全部", count: items.count, value: nil)
+                filterChip("未打标签",
+                           count: items.filter { (tagMap[$0.url.lastPathComponent] ?? []).isEmpty }.count,
+                           value: Self.untaggedFilter)
+                ForEach(allTags, id: \.tag) { entry in
+                    filterChip(entry.tag, count: entry.count, value: entry.tag)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func filterChip(_ title: String, count: Int, value: String?) -> some View {
+        let isSelected = filterTag == value
+        return Button {
+            filterTag = value
+        } label: {
+            Text("\(title) \(count)")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(isSelected ? .white : .primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isSelected ? Color.orange : Color.secondary.opacity(0.14),
+                            in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private static var tagsFileURL: URL {
+        LiveRecorder.directory.appendingPathComponent("recording-tags.json")
+    }
+
+    private func loadTags() {
+        guard let data = try? Data(contentsOf: Self.tagsFileURL),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data)
+        else { tagMap = [:]; return }
+        let existing = Set(items.map { $0.url.lastPathComponent })
+        tagMap = decoded.filter { existing.contains($0.key) && !$0.value.isEmpty }
+    }
+
+    private func saveTags() {
+        guard let data = try? JSONEncoder().encode(tagMap) else { return }
+        try? data.write(to: Self.tagsFileURL, options: .atomic)
+    }
+
+    private func deleteItems(_ urls: [URL]) {
+        for url in urls {
+            try? FileManager.default.removeItem(at: url)
+            tagMap.removeValue(forKey: url.lastPathComponent)
+        }
+        saveTags()
+        reload()
+    }
+
     private func reloadSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { reload() }
     }
@@ -1147,6 +1283,11 @@ struct LiveRecordingsView: View {
                                          size: Int64(v?.fileSize ?? 0))
             }
             .sorted { $0.date > $1.date }
+        loadTags()
+        if let filterTag, filterTag != Self.untaggedFilter,
+           !allTags.contains(where: { $0.tag == filterTag }) {
+            self.filterTag = nil
+        }
     }
 
     private func saveToAlbum(_ item: LiveRecordingFile) {
@@ -1389,15 +1530,9 @@ struct PasteLinkTextButtons: View {
                 Text(title)
                     .font(.body.weight(.semibold))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.orange)
             .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(
-                LinearGradient(colors: [Color(red: 1, green: 0.62, blue: 0.18),
-                                        Color(red: 1, green: 0.45, blue: 0.05)],
-                               startPoint: .leading, endPoint: .trailing),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
+            .frame(height: 40)
         }
         .buttonStyle(.plain)
     }
@@ -1406,8 +1541,9 @@ struct PasteLinkTextButtons: View {
 
     private func act(_ action: Action) {
         guard !busy else { return }
-        guard let address = Self.extractURL(from: link) else {
-            errorMessage = "先把 m3u8/mp4/flv 直链粘贴到上面输入框"
+        let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            errorMessage = "先把链接粘贴到上面输入框"
             return
         }
         busy = true
@@ -1415,10 +1551,51 @@ struct PasteLinkTextButtons: View {
         notice = nil
         Task {
             defer { busy = false }
+            // 平台链接/分享口令先走已装插件解析:抖音/快手/B站/虎牙/斗鱼/
+            // 小红书/YY/网易CC/淘宝/京东直播间/回放/短视频、CB房间链接等,
+            // 整段分享文案原样传给插件,不用主人自己抠链接。
+            if let room = try? await ApiManager.fetchSearchWithShareCode(shareCode: text) {
+                switch action {
+                case .play:
+                    onPlay(room)
+                case .record, .download:
+                    guard let platform = LiveParseJSPlatformManager.platform(for: room.liveType),
+                          let playArgs = try? await LiveParseJSPlatformManager.getPlayArgs(
+                              platform: platform, roomId: room.roomId, userId: room.userId),
+                          !playArgs.isEmpty else {
+                        errorMessage = "解析到了房间,但没拿到播放流(可能没开播)"
+                        return
+                    }
+                    let sel = RoomPlaybackResolver.initialSelection(
+                        in: playArgs, preferredCdnIndex: 0, preference: .highest)
+                    guard playArgs.indices.contains(sel.cdnIndex),
+                          playArgs[sel.cdnIndex].qualitys.indices.contains(sel.qualityIndex) else {
+                        errorMessage = "解析到了房间,但没拿到播放流(可能没开播)"
+                        return
+                    }
+                    let quality = playArgs[sel.cdnIndex].qualitys[sel.qualityIndex]
+                    guard let url = URL(string: quality.url) else {
+                        errorMessage = "解析到了房间,但流地址无效"
+                        return
+                    }
+                    LiveRecorder.shared.start(
+                        name: room.userName.isEmpty ? room.roomId : room.userName,
+                        url: url, headers: quality.headers, userAgent: quality.userAgent,
+                        download: action == .download)
+                    notice = action == .download
+                        ? "开始下载了,下完在底部「录像」"
+                        : "开始录像了,底部「录像」里能停、能看"
+                }
+                return
+            }
+            guard let address = Self.extractURL(from: text) else {
+                errorMessage = "解析不了,检查链接,或先装对应平台插件"
+                return
+            }
             let result = await UnifiedSourceInputClassifier().resolve(address, mode: .directStream)
             guard case .directStream(let urlString, let title) = result,
                   let url = URL(string: urlString) else {
-                errorMessage = "链接无效,检查一下再试"
+                errorMessage = "解析不了,检查链接,或先装对应平台插件"
                 return
             }
             switch action {
@@ -1444,5 +1621,140 @@ struct PasteLinkTextButtons: View {
         var url = String(trimmed[range])
         while let last = url.last, "，。；、)）]】".contains(last) { url.removeLast() }
         return url.isEmpty ? nil : url
+    }
+}
+
+/// 给一个或多个录像打标签:已有标签点一下加上/去掉,
+/// 输入新标签(多个用空格或逗号隔开)点添加,保存生效。
+private struct RecordingTagEditView: View {
+    @Environment(\.dismiss) private var dismiss
+    let urls: [URL]
+    let allTags: [String]
+    var onSave: ([String: [String]]) -> Void
+    @State private var draft: [String: [String]]
+    @State private var newTag = ""
+
+    init(urls: [URL], tagMap: [String: [String]], allTags: [String],
+         onSave: @escaping ([String: [String]]) -> Void) {
+        self.urls = urls
+        self.allTags = allTags
+        self.onSave = onSave
+        _draft = State(initialValue: tagMap)
+    }
+
+    /// 这批录像共同已有的标签
+    private var commonTags: [String] {
+        guard let first = urls.first else { return [] }
+        var result = draft[first.lastPathComponent] ?? []
+        for url in urls.dropFirst() {
+            let tags = draft[url.lastPathComponent] ?? []
+            result = result.filter { tags.contains($0) }
+        }
+        return result
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(urls.count > 1 ? "给 \(urls.count) 个录像打标签" : "这个录像的标签") {
+                    if commonTags.isEmpty {
+                        Text("还没标签").foregroundStyle(.secondary)
+                    } else {
+                        FlowChips(tags: commonTags) { tag in
+                            HStack(spacing: 4) {
+                                Text(tag)
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.orange, in: Capsule())
+                            .onTapGesture { toggle(tag, add: false) }
+                        }
+                    }
+                    HStack {
+                        TextField("新标签,多个用空格隔开", text: $newTag)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit(addNewTags)
+                        Button("添加", action: addNewTags)
+                            .disabled(newTag.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+                let suggestions = allTags.filter { !commonTags.contains($0) }
+                if !suggestions.isEmpty {
+                    Section("已有标签,点一下加上") {
+                        FlowChips(tags: suggestions) { tag in
+                            Text(tag)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                .onTapGesture { toggle(tag, add: true) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("打标签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(draft.filter { !$0.value.isEmpty })
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func toggle(_ tag: String, add: Bool) {
+        for url in urls {
+            var tags = draft[url.lastPathComponent] ?? []
+            if add {
+                if !tags.contains(tag) { tags.append(tag) }
+            } else {
+                tags.removeAll { $0 == tag }
+            }
+            draft[url.lastPathComponent] = tags
+        }
+    }
+
+    private func addNewTags() {
+        let parts = newTag
+            .components(separatedBy: CharacterSet(charactersIn: " ,，、"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        for tag in parts { toggle(tag, add: true) }
+        newTag = ""
+    }
+}
+
+/// 标签自动换行排布
+private struct FlowChips<Chip: View>: View {
+    let tags: [String]
+    @ViewBuilder var chip: (String) -> Chip
+
+    var body: some View {
+        // 简单分行:按每行约 4 个粗分,长标签自动占位由系统截断
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(stride(from: 0, to: tags.count, by: 4)), id: \.self) { start in
+                HStack(spacing: 8) {
+                    ForEach(tags[start..<min(start + 4, tags.count)], id: \.self) { tag in
+                        chip(tag)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

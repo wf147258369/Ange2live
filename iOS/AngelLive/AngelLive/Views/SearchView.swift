@@ -323,7 +323,7 @@ struct SearchView: View {
                 if platform != nil {
                     platformSearchField.padding(.horizontal, horizontalPadding)
                 } else {
-                    // 粘贴链接播放/录像/下载:搜索输入框下面三个橙色按钮(照第一版效果图)。
+                    // 粘贴链接播放/录像/下载:搜索输入框下面三个无背景橙字按钮。
                     pasteLinkButtons
                         .padding(.horizontal, horizontalPadding)
                         .padding(.top, AppConstants.Spacing.xs)
