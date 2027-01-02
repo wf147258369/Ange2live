@@ -387,7 +387,7 @@ final class KSProxyServer: @unchecked Sendable {
 }
 
 /// Shared response cache + in-flight dedupe across engines. Master
-/// playlists are cached (1h) so a host reopen (new engine, same URL)
+/// playlists are cached (180s) so a host reopen (new engine, same URL)
 /// or a recording started long after entering the room does not
 /// refetch a single-use master -- the cached copy is the only one;
 /// a 403 evicts it. Media playlists are never cached (live reloads
@@ -465,6 +465,13 @@ final class KSResourceCache: @unchecked Sendable {
                     .value(forHTTPHeaderField: "X-Reason") ?? ""
                 KSLocalProxy.recordFailure(
                     "proxy playlist HTTP \(status)\(reason.isEmpty ? "" : " \(reason)")")
+                if status == 403, url.absoluteString.contains("chunklist") {
+                    // Variant session dead (exit/re-enter with a
+                    // cached master): drop the stale master copy so
+                    // recovery re-mints instead of looping on it.
+                    // Master-fetch 403s must NOT evict (see above).
+                    self.evictPlaylists()
+                }
                 let snippet = data.flatMap { String(data: $0.prefix(80), encoding: .utf8) } ?? ""
                 result = .failure(NSError(domain: NSURLErrorDomain,
                                           code: URLError.resourceUnavailable.rawValue,
@@ -525,7 +532,7 @@ final class KSResourceCache: @unchecked Sendable {
             return Entry(data: Data(rewritten.utf8),
                          contentType: "application/vnd.apple.mpegurl",
                          storedAt: Date(),
-                         ttl: isMaster ? 3600 : 0)
+                         ttl: isMaster ? 180 : 0)
         }
         return Entry(data: data,
                      contentType: contentType(mime: mime, url: url),
