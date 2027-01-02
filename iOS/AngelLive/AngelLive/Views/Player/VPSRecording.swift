@@ -47,10 +47,10 @@ enum VPSRecorderSettings {
 
 struct VPSStorage: Decodable {
     let total: Int64
-    let used: Int64
-    let free: Int64
-    let recordingsBytes: Int64
-    let recordingsCount: Int
+    var used: Int64
+    var free: Int64
+    var recordingsBytes: Int64
+    var recordingsCount: Int
     enum CodingKeys: String, CodingKey {
         case total, used, free
         case recordingsBytes = "recordings_bytes"
@@ -242,6 +242,8 @@ struct VPSRecordingsSection: View {
     @State private var showSettings = false
     @State private var playing: VPSRecordingItem? = nil
     @State private var downloading: String? = nil
+    /// 正在后台删除的文件名:刷新时别把它们又带回来。
+    @State private var pendingDeletes: Set<String> = []
 
     var body: some View {
         Section {
@@ -378,7 +380,9 @@ struct VPSRecordingsSection: View {
         loading = true
         do {
             let result = try await VPSClient.fetchList()
-            recordings = result.recordings
+            recordings = result.recordings.filter {
+                !pendingDeletes.contains($0.name)
+            }
             running = result.running
             storage = result.storage
             connected = true
@@ -401,13 +405,43 @@ struct VPSRecordingsSection: View {
     }
 
     private func delete(_ item: VPSRecordingItem) {
+        // 乐观更新:点删除立刻从列表消失并扣掉占用,后台真删;
+        // 隧道一趟约 1 秒,不再等删除+全量刷新两趟才消失。
+        guard let index = recordings.firstIndex(where: { $0.name == item.name }),
+              !pendingDeletes.contains(item.name) else { return }
+        pendingDeletes.insert(item.name)
+        withAnimation(.easeOut(duration: 0.2)) {
+            _ = recordings.remove(at: index)
+            if var current = storage {
+                current.recordingsBytes = max(0, current.recordingsBytes - item.size)
+                current.recordingsCount = max(0, current.recordingsCount - 1)
+                current.free += item.size
+                current.used = max(0, current.used - item.size)
+                storage = current
+            }
+        }
         Task { @MainActor in
             do {
                 try await VPSClient.delete(name: item.name)
+                pendingDeletes.remove(item.name)
+                // 成功不全量刷新:列表和占用上面已本地更新。
             } catch {
+                pendingDeletes.remove(item.name)
+                // 失败恢复原位和占用,再提示。
+                if !recordings.contains(where: { $0.name == item.name }) {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        recordings.insert(item, at: min(index, recordings.count))
+                        if var current = storage {
+                            current.recordingsBytes += item.size
+                            current.recordingsCount += 1
+                            current.free = max(0, current.free - item.size)
+                            current.used += item.size
+                            storage = current
+                        }
+                    }
+                }
                 message = "删除失败：\(error.localizedDescription)"
             }
-            await refresh()
         }
     }
 
