@@ -1,0 +1,136 @@
+{
+  "apiVersion": 1,
+  "generatedAt": "2027-01-02T09:56:45Z",
+  "sourceName": "CB/ST直播",
+  "plugins": [
+    {
+      "pluginId": "chaturbate_live",
+      "version": "1.0.16",
+      "platform": "chaturbate_live",
+      "platformName": "CB直播",
+      "platformDescription": "Chaturbate 直播，分类浏览、搜索与 HLS 播放",
+      "zipURL": "https://muse.ai/files/1509587642245796/1164862462992735/v6i71h31wzblsd4upa8yvnbm/chaturbate_live-1.0.16.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/1164862462992735/v6i71h31wzblsd4upa8yvnbm/chaturbate_live-1.0.16.zip"
+      ],
+      "sha256": "a997779057d9d8549831a93bf64054d0e74e25c70a2f8596ec68ceed105dca9f",
+      "auth": {
+        "required": false,
+        "credentialKinds": [
+          "cookie"
+        ],
+        "supportsStatusCheck": true,
+        "supportsValidation": true
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "reason": "暂未接入弹幕",
+          "status": "unavailable"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "登录后播放更稳",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.16：标签全部补全，官网标签表拉全部标签（约900个，带房间数），按标签/性别/新人走官网 room-list 服务端筛选，不再只在前600个里过滤",
+        "1.0.15：收藏刷新走getRoomDetail，合成模型改已下播，不再假正在直播",
+        "1.0.14：播放改 get_edge_hls_url_ajax 直提（token 绑本机，yt-dlp 同款）；删 chaturbateme 提取回退（token 绑对方服务器，本机必 403 claims_denied）；详情/状态不再预提 master 占单次会话",
+        "1.0.13：修播放一直正在连接，插件不再预拉 master 清单（单次会话被占，播放器二次拉取 403 session_duplicated），原画 master 直交 AVPlayer 自适应",
+        "1.0.3：加登录（可选），宿主网页登录后请求带平台 cookie",
+        "1.0.2：播放加清晰度选择，原画+各档 variant",
+        "1.0.1：播放改官网 chaturbate.com 直提 llhls，headers 带 Referer+Origin，修 mmcdn 403 请登录",
+        "1.0.0：初始版本"
+      ],
+      "visibility": "public",
+      "icon": "assets/live_card_chaturbate_live.png",
+      "iosIcon": "assets/live_card_chaturbate_live.png",
+      "tvosIcon": "assets/live_card_chaturbate_live.png",
+      "macosIcon": "assets/live_card_chaturbate_live.png",
+      "iconURL": "https://raw.githubusercontent.com/wf147258369/Ange2live/main/plugins-dist/assets/live_card_chaturbate_live.png"
+    },
+    {
+      "pluginId": "stripchat_live",
+      "version": "1.0.17",
+      "platform": "stripchat_live",
+      "platformName": "ST直播",
+      "platformDescription": "Stripchat 直播，分类浏览、搜索与 HLS 播放",
+      "zipURL": "https://muse.ai/files/1509587642245796/1201909279035471/hlmz6l0mhlp1668iduk9f9uf/stripchat_live-1.0.17.zip",
+      "zipURLs": [
+        "https://muse.ai/files/1509587642245796/1201909279035471/hlmz6l0mhlp1668iduk9f9uf/stripchat_live-1.0.17.zip"
+      ],
+      "sha256": "4834a853df918f76bfc51d756b76f226ea50386cb43993b6774d6e09114d88cc",
+      "auth": {
+        "credentialKinds": [
+          "cookie"
+        ],
+        "required": false,
+        "supportsStatusCheck": true,
+        "supportsValidation": true
+      },
+      "capabilities": {
+        "categories": {
+          "status": "available"
+        },
+        "danmaku": {
+          "status": "available"
+        },
+        "liveState": {
+          "status": "available"
+        },
+        "playback": {
+          "auth": "enhances",
+          "reason": "登录后播放更稳",
+          "status": "available"
+        },
+        "roomDetail": {
+          "status": "available"
+        },
+        "rooms": {
+          "status": "available"
+        },
+        "search": {
+          "status": "available"
+        },
+        "shareResolve": {
+          "status": "available"
+        }
+      },
+      "changelog": [
+        "1.0.17：标签全部补全，聚合2000个直播间的全部标签（带房间数），按标签/性别/中文走服务端筛选，不再只在前600个里过滤",
+        "1.0.16：播放直提房间页优先，不再串行扫6页列表卡正在连接",
+        "1.0.15：收藏刷新走getRoomDetail，合成模型改已下播，不再假正在直播",
+        "1.0.14：收藏直播状态只认在播列表，下播显示已下播（删房间页过期 m3u8 回退）",
+        "1.0.13：接聊天弹幕，轮询 stripchat 官方 chat 接口，观众消息和打赏滚动显示",
+        "1.0.2：加登录（可选），宿主网页登录后请求带平台 cookie",
+        "1.0.1：播放加清晰度选择，原画+各档 variant",
+        "1.0.0：初始版本，分类/房间列表/搜索/分享解析/HLS 播放，数据源 chaturbateme.com 接口"
+      ],
+      "visibility": "public",
+      "icon": "assets/live_card_stripchat_live.png",
+      "iosIcon": "assets/live_card_stripchat_live.png",
+      "tvosIcon": "assets/live_card_stripchat_live.png",
+      "macosIcon": "assets/live_card_stripchat_live.png",
+      "iconURL": "https://raw.githubusercontent.com/wf147258369/Ange2live/main/plugins-dist/assets/live_card_stripchat_live.png"
+    }
+  ]
+}
