@@ -745,6 +745,8 @@ struct LiveRecordingBadge: View {
     @AppStorage("liveRecordingBadgeX") private var storedX = 0.16
     @AppStorage("liveRecordingBadgeY") private var storedY = 0.10
     @State private var dragOffset: CGSize = .zero
+    @State private var dragMaxMoved: CGFloat = 0
+    @State private var dragStartedAt: Date? = nil
 
     var body: some View {
         GeometryReader { geometry in
@@ -761,11 +763,26 @@ struct LiveRecordingBadge: View {
                         // move attempt stopped the recording.
                         .gesture(
                             DragGesture(minimumDistance: 0)
-                                .onChanged { dragOffset = $0.translation }
+                                .onChanged { value in
+                                    if dragStartedAt == nil { dragStartedAt = Date() }
+                                    dragOffset = value.translation
+                                    dragMaxMoved = max(dragMaxMoved, hypot(
+                                        value.translation.width,
+                                        value.translation.height))
+                                }
                                 .onEnded { value in
-                                    let moved = hypot(value.translation.width,
-                                                      value.translation.height)
-                                    if moved < 8 {
+                                    // 明确点按才停:全程位移<14pt且
+                                    // 按下<0.4秒。拖出去又拖回来、
+                                    // 手指抖动、慢拖都不停(太灵敏)。
+                                    let moved = max(dragMaxMoved, hypot(
+                                        value.translation.width,
+                                        value.translation.height))
+                                    let held = dragStartedAt.map {
+                                        Date().timeIntervalSince($0)
+                                    } ?? 0
+                                    dragMaxMoved = 0
+                                    dragStartedAt = nil
+                                    if moved < 14 && held < 0.4 {
                                         dragOffset = .zero
                                         recorder.stop()
                                     } else {
