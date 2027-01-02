@@ -16,6 +16,7 @@ import AVKit
 import Photos
 import UIKit
 import KSPlayer
+import AngelLiveCore
 
 struct LiveRecordingFile: Identifiable, Hashable {
     var id: String { url.path }
@@ -76,7 +77,7 @@ final class LiveRecorder: ObservableObject {
         return d
     }
 
-    func start(name: String, url: URL, headers: [String: String]?, userAgent: String?) {
+    func start(name: String, url: URL, headers: [String: String]?, userAgent: String?, download: Bool = false) {
         stop(showMessage: false)
         generation += 1
         let gen = generation
@@ -115,9 +116,9 @@ final class LiveRecorder: ObservableObject {
         task = Task.detached(priority: .utility) { [weak self] in
             await self?.run(name: recordName, generation: gen, url: url,
                             headers: headers ?? [:], userAgent: userAgent,
-                            session: recordingSession)
+                            session: recordingSession, download: download)
         }
-        lastMessage = "开始录像"
+        lastMessage = download ? "开始下载" : "开始录像"
         objectWillChange.send()
     }
 
@@ -295,7 +296,7 @@ final class LiveRecorder: ObservableObject {
 
     private nonisolated func run(name: String, generation gen: Int, url: URL,
                                  headers: [String: String], userAgent: String?,
-                                 session: URLSession) async {
+                                 session: URLSession, download: Bool = false) async {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMdd-HHmmss"
         // Douyin lines are FLV: recording them raw gives an .flv file
@@ -370,16 +371,16 @@ final class LiveRecorder: ObservableObject {
         }
 
         if knownDirect {
-            await directStream(url: url, headers: merged, session: session, write: write)
+            await directStream(url: url, headers: merged, session: session, write: write, download: download, written: { written })
         } else if lower.contains(".m3u8") {
             if let proxied = proxiedURL() {
                 await hlsLoop(playlistURL: proxied, initialText: nil,
                               headers: [:], generation: gen, session: session,
-                              write: write, audioWrite: writeAudio, written: { written })
+                              write: write, audioWrite: writeAudio, written: { written }, download: download)
             } else {
                 await hlsLoop(playlistURL: url, initialText: nil,
                               headers: merged, generation: gen, session: session,
-                              write: write, audioWrite: writeAudio, written: { written })
+                              write: write, audioWrite: writeAudio, written: { written }, download: download)
             }
         } else {
             // No extension: ST 原画 master looks like this, but so do
@@ -411,13 +412,15 @@ final class LiveRecorder: ObservableObject {
                     if let proxied = proxiedURL() {
                         await hlsLoop(playlistURL: proxied, initialText: nil,
                                       headers: [:], generation: gen, session: session,
-                                      write: write, audioWrite: writeAudio, written: { written })
+                                      write: write, audioWrite: writeAudio, written: { written }, download: download)
                     } else {
                         await hlsLoop(playlistURL: url,
                                       initialText: String(data: data, encoding: .utf8),
                                       headers: merged, generation: gen, session: session,
-                                      write: write, audioWrite: writeAudio, written: { written })
+                                      write: write, audioWrite: writeAudio, written: { written }, download: download)
                     }
+                    // 下载模式 HLS 下完就结束,别循环重探重下。
+                    if download { break }
                 } else {
                     var buffer = prefix
                     while let byte = try await iterator.next() {
@@ -429,9 +432,13 @@ final class LiveRecorder: ObservableObject {
                         }
                     }
                     await write(buffer)
+                    // 下载模式:直链下完(EOF)就结束;录像模式重连继续。
+                    if download { break }
                 }
             } catch {
                 if Task.isCancelled { break }
+                // 下载已下了一部分又断:保存已有部分,不重下拼重复数据。
+                if download, written > 0 { break }
             }
             if Task.isCancelled { break }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -460,11 +467,13 @@ final class LiveRecorder: ObservableObject {
         }
         // 合并完才报录好,免得主人点开还没合并的无声文件。
         await MainActor.run {
+            let doneMessage = written > 0
+                ? (download ? "下载好了，在底部「录像」" : "录好了，在底部「录像」")
+                : "没录到画面，流可能被拦了"
             if self.lastMessage == "正在合并声音…" || !Task.isCancelled {
-                self.lastMessage = written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了"
+                self.lastMessage = doneMessage
             }
-            self.finish(generation: gen,
-                        message: written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
+            self.finish(generation: gen, message: doneMessage)
         }
     }
 
@@ -539,7 +548,8 @@ final class LiveRecorder: ObservableObject {
 
     private nonisolated func directStream(
         url: URL, headers: [String: String], session: URLSession,
-        write: (Data) async -> Void
+        write: (Data) async -> Void, download: Bool = false,
+        written: () -> Int64 = { 0 }
     ) async {
         // Retry forever until manually stopped (lock-screen drops).
         while !Task.isCancelled {
@@ -560,12 +570,14 @@ final class LiveRecorder: ObservableObject {
                 }
             }
             await write(buffer)
-            // 流被服务端/后台网络断开不等于录完:重连续录,
-            // 只等主人手动停(PandaTV 划后台录像自己停)。
-            if Task.isCancelled { return }
+            // 下载模式:文件下完(EOF)结束。录像模式:流被服务端/
+            // 后台网络断开不等于录完,重连续录,只等主人手动停。
+            if download || Task.isCancelled { return }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         } catch {
             if Task.isCancelled { return }
+            // 下载已下了一部分又断:保存已有部分,不重下拼重复数据。
+            if download, written() > 0 { return }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
         }
         }
@@ -575,7 +587,7 @@ final class LiveRecorder: ObservableObject {
         playlistURL startURL: URL, initialText: String?,
         headers: [String: String], generation gen: Int, session: URLSession,
         write: (Data) async -> Void, audioWrite: (Data) async -> Void,
-        written: () -> Int64
+        written: () -> Int64, download: Bool = false
     ) async {
         var playlistURL = startURL
         var audioPlaylistURL: URL? = nil
@@ -597,7 +609,7 @@ final class LiveRecorder: ObservableObject {
         // (gotAny, endList).
         func downloadSegments(text: String, base: URL,
                               done: inout Set<String>, order: inout [String],
-                              sink: (Data) async -> Void) async -> (Bool, Bool) {
+                              sink: (Data) async -> Void) async -> (Bool, Bool, Bool) {
             var segments: [(URL, String?)] = []
             var pendingRange: String? = nil
             for line in text.split(separator: "\n") {
@@ -619,7 +631,7 @@ final class LiveRecorder: ObservableObject {
             }
             var gotAny = false
             for (u, range) in segments {
-                if Task.isCancelled { return (gotAny, false) }
+                if Task.isCancelled { return (gotAny, false, false) }
                 let key = u.absoluteString + (range ?? "")
                 if done.contains(key) { continue }
                 if let seg = try? await get(u, headers: headers, userAgent: nil, range: range, session: session) {
@@ -633,7 +645,8 @@ final class LiveRecorder: ObservableObject {
                     gotAny = true
                 }
             }
-            return (gotAny, text.contains("#EXT-X-ENDLIST"))
+            let complete = segments.allSatisfy { done.contains($0.0.absoluteString + ($0.1 ?? "")) }
+            return (gotAny, text.contains("#EXT-X-ENDLIST"), complete)
         }
 
         while !Task.isCancelled {
@@ -704,21 +717,24 @@ final class LiveRecorder: ObservableObject {
                 continue
             }
 
-            let (gotVideo, endList) = await downloadSegments(
+            let (gotVideo, endList, videoComplete) = await downloadSegments(
                 text: text, base: playlistURL,
                 done: &doneSet, order: &doneOrder, sink: write)
             var gotAny = gotVideo
+            var audioComplete = true
             if let audioURL = audioPlaylistURL,
                let audioText = await fetchPlaylist(audioURL) {
-                let (gotAudio, _) = await downloadSegments(
+                let (gotAudio, _, complete) = await downloadSegments(
                     text: audioText, base: audioURL,
                     done: &audioDoneSet, order: &audioDoneOrder, sink: audioWrite)
                 gotAny = gotAny || gotAudio
+                audioComplete = complete
             }
             if gotAny { failures = 0 }
-            // ENDLIST 也不自动停:有些平台直播列表带 ENDLIST,
-            // 划后台回来就自己停了。只等主人手动停,分片已去重。
-            _ = endList
+            // 下载模式:VOD 列表 ENDLIST 且分片全下完就结束。
+            // 录像模式 ENDLIST 也不自动停:有些平台直播列表带
+            // ENDLIST,划后台回来就自己停了。只等主人手动停。
+            if download, endList, videoComplete, audioComplete { return }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
@@ -985,6 +1001,9 @@ struct LiveRecordingsView: View {
     @State private var message: String? = nil
     @State private var selecting = false
     @State private var selected: Set<URL> = []
+    @State private var showPasteLink = false
+    @State private var pendingPlayRoom: LiveModel? = nil
+    @State private var playingRoom: LiveModel? = nil
 
     var body: some View {
         List {
@@ -1048,6 +1067,13 @@ struct LiveRecordingsView: View {
         }
         .navigationTitle(selecting ? "已选 \(selected.count) 个" : "我的录像")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showPasteLink = true
+                } label: {
+                    Label("粘贴链接", systemImage: "link")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if selecting {
                     Button(selected.count == items.count ? "全不选" : "全选") {
@@ -1086,6 +1112,18 @@ struct LiveRecordingsView: View {
         .onReceive(LiveRecorder.shared.isRecordingPublisher) { isRecording = $0 }
         .fullScreenCover(item: $playing) { item in
             LiveRecordingPlayer(file: item)
+        }
+        .sheet(isPresented: $showPasteLink, onDismiss: {
+            if let room = pendingPlayRoom {
+                pendingPlayRoom = nil
+                playingRoom = room
+            }
+            reloadSoon()
+        }) {
+            PasteLinkView { room in pendingPlayRoom = room }
+        }
+        .fullScreenCover(item: $playingRoom) { room in
+            DetailPlayerView(viewModel: RoomInfoViewModel(room: room))
         }
         .alert("录像", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
@@ -1327,4 +1365,203 @@ private struct VLCRecordingView: UIViewRepresentable {
         return player.view
     }
     func updateUIView(_ view: UIView, context: Context) {}
+}
+
+
+/// 粘贴链接直接播放 / 录像 / 下载:m3u8、mp4、flv、ts、mov 等直链。
+/// 搜索页输入框下面和录像页共用这张卡(照主人效果图:橙色三按钮)。
+/// 播放走现有直链播放器(存到「我的直链」);录像手动停;
+/// 下载 mp4 下完自动停,VOD m3u8 分片下完自动停,直播流下载到手动停。
+/// 文件都进底部「录像」列表,可回放/分享/存相册。
+struct PasteLinkCardView: View {
+    @State private var link = ""
+    @State private var errorMessage: String? = nil
+    @State private var notice: String? = nil
+    @State private var busy = false
+    var onPlay: (LiveModel) -> Void
+    var onFinished: (() -> Void)? = nil
+
+    private var linkIsEmpty: Bool {
+        link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .foregroundStyle(.secondary)
+                TextField("粘贴链接播放/录像/下载", text: $link)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .lineLimit(1)
+                    .onChange(of: link) { errorMessage = nil; notice = nil }
+                Button("粘贴") {
+                    if let pasted = UIPasteboard.general.string,
+                       !pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        link = pasted
+                    } else {
+                        errorMessage = "剪贴板里没有链接"
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.15), in: Capsule())
+                if !link.isEmpty {
+                    Button {
+                        link = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("清空链接")
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 50)
+            .background(Color(.secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+            )
+
+            HStack(spacing: 12) {
+                actionButton("播放", systemImage: "play.fill") { act(.play) }
+                actionButton("录像", systemImage: "video.fill") { act(.record) }
+                actionButton("下载", systemImage: "arrow.down.to.line") { act(.download) }
+            }
+            .disabled(busy || linkIsEmpty)
+            .opacity(busy || linkIsEmpty ? 0.55 : 1)
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text("支持 m3u8 / mp4 / flv 等直链,录像下载的文件在底部「录像」")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .font(.footnote)
+            }
+        }
+        .padding(14)
+        .background(Color(.systemBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.orange.opacity(0.3), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+        .onAppear {
+            // 剪贴板里正好是链接就先填上,少点一下。
+            if link.isEmpty, let pasted = UIPasteboard.general.string,
+               Self.extractURL(from: pasted) != nil {
+                link = pasted
+            }
+        }
+    }
+
+    private func actionButton(_ title: String, systemImage: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 24, weight: .semibold))
+                Text(title)
+                    .font(.headline)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 76)
+            .background(
+                LinearGradient(colors: [Color(red: 1, green: 0.62, blue: 0.18),
+                                        Color(red: 1, green: 0.45, blue: 0.05)],
+                               startPoint: .top, endPoint: .bottom),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private enum Action { case play, record, download }
+
+    private func act(_ action: Action) {
+        guard !busy else { return }
+        guard let address = Self.extractURL(from: link) else {
+            errorMessage = "没认出链接,要 http/https 开头的 m3u8/mp4/flv 等直链"
+            return
+        }
+        busy = true
+        errorMessage = nil
+        notice = nil
+        Task {
+            defer { busy = false }
+            let result = await UnifiedSourceInputClassifier().resolve(address, mode: .directStream)
+            guard case .directStream(let urlString, let title) = result,
+                  let url = URL(string: urlString) else {
+                errorMessage = "链接无效,检查一下再试"
+                return
+            }
+            switch action {
+            case .play:
+                let bookmark = await StreamBookmarkService.shared.addOrUpdate(title: title, url: urlString)
+                onPlay(LiveModel.directStream(from: bookmark))
+            case .record:
+                LiveRecorder.shared.start(name: title, url: url, headers: nil, userAgent: nil)
+                notice = "开始录像了,底部「录像」里能停、能看"
+            case .download:
+                LiveRecorder.shared.start(name: title, url: url, headers: nil, userAgent: nil, download: true)
+                notice = "开始下载了,下完在底部「录像」"
+            }
+            onFinished?()
+        }
+    }
+
+    /// 从粘贴的一段文字里抠出第一条链接(分享文案常带多余文字)。
+    private static func extractURL(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(
+            of: #"(?:https?|rtmps?|rtsps?|srt)://[^\s<>\"']+"#,
+            options: .regularExpression) else { return nil }
+        var url = String(trimmed[range])
+        while let last = url.last, "，。；、)）]】".contains(last) { url.removeLast() }
+        return url.isEmpty ? nil : url
+    }
+}
+
+/// 录像页「粘贴链接」入口的弹窗,里面就是搜索页同一张卡。
+private struct PasteLinkView: View {
+    @Environment(\.dismiss) private var dismiss
+    var onPlay: (LiveModel) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                PasteLinkCardView(onPlay: onPlay, onFinished: { dismiss() })
+                    .padding(16)
+            }
+            .navigationTitle("粘贴链接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
 }
