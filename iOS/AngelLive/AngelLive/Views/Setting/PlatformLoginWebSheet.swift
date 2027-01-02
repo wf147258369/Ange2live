@@ -243,6 +243,11 @@ struct PlatformLoginWebSheet: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
 
+                if loginFlow.deferValidationWhileLoginFormVisible == true {
+                    Button("验证码看不清，刷新登录页（账号密码要重填）") { refreshCaptcha(loginURL: loginFlow.loginURL) }
+                        .font(.footnote)
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
@@ -303,7 +308,46 @@ struct PlatformLoginWebSheet: View {
         isValidating = false
     }
 
+    /// 验证码图片是一次性的(实测:同一 session 第二次请求返回空图),
+    /// 单独刷新图片会变空白;只能整页重载登录页,新码和新图一起生成。
+    private func refreshCaptcha(loginURL: String) {
+        guard let url = URL(string: loginURL) else { return }
+        currentWebView?.load(URLRequest(url: url))
+        statusText = "已刷新登录页，填新验证码登录。"
+    }
+
     private func pollCookieOnce(entry: LoginPlatformEntry, attemptID: UUID) {
+        guard loginLifecycle.acceptsCallback(for: attemptID),
+              !isSavingCookie, let currentWebView else { return }
+        guard let loginFlow = entry.loginFlow, !loginFlow.cookieDomains.isEmpty else { return }
+
+        // 173 这类站点:带同一 session 打开会员页校验会在服务端重新生成
+        // 图片验证码,用户正填的验证码立刻失效、永远报验证码错(实测)。
+        // 登录表单(密码框)还显示且页面没有登出入口时不校验,等登录
+        // 成功离开表单后再校验保存。
+        if loginFlow.deferValidationWhileLoginFormVisible == true {
+            let script = """
+            (() => {
+              if (!document.querySelector('input[type="password"]')) return false;
+              return !/logout/i.test(document.documentElement.innerHTML);
+            })()
+            """
+            currentWebView.evaluateJavaScript(script) { result, _ in
+                Task { @MainActor in
+                    guard loginLifecycle.acceptsCallback(for: attemptID), !isSavingCookie else { return }
+                    if (result as? Bool) == true {
+                        statusText = "请填账号密码和验证码登录，成功后自动保存。"
+                        return
+                    }
+                    pollCookieNow(entry: entry, attemptID: attemptID)
+                }
+            }
+            return
+        }
+        pollCookieNow(entry: entry, attemptID: attemptID)
+    }
+
+    private func pollCookieNow(entry: LoginPlatformEntry, attemptID: UUID) {
         guard loginLifecycle.acceptsCallback(for: attemptID),
               !isSavingCookie, let currentWebView else { return }
         guard let loginFlow = entry.loginFlow, !loginFlow.cookieDomains.isEmpty else { return }
