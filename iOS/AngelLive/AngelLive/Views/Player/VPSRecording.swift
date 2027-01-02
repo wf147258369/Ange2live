@@ -20,6 +20,19 @@ enum VPSRecorderSettings {
         get { UserDefaults.standard.string(forKey: "vpsRecorderToken") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "vpsRecorderToken") }
     }
+    /// 录制上限:0=不限。时长秒,单文件/总占用 GB。
+    static var durationLimit: Int {
+        get { UserDefaults.standard.integer(forKey: "vpsRecorderDurationLimit") }
+        set { UserDefaults.standard.set(newValue, forKey: "vpsRecorderDurationLimit") }
+    }
+    static var maxFileGB: Double {
+        get { UserDefaults.standard.double(forKey: "vpsRecorderMaxFileGB") }
+        set { UserDefaults.standard.set(newValue, forKey: "vpsRecorderMaxFileGB") }
+    }
+    static var maxTotalGB: Double {
+        get { UserDefaults.standard.double(forKey: "vpsRecorderMaxTotalGB") }
+        set { UserDefaults.standard.set(newValue, forKey: "vpsRecorderMaxTotalGB") }
+    }
     static var isConfigured: Bool {
         !serverURL.trimmingCharacters(in: .whitespaces).isEmpty
             && !token.trimmingCharacters(in: .whitespaces).isEmpty
@@ -119,8 +132,17 @@ enum VPSClient {
     }
 
     static func start(target: String, platform: String) async throws {
-        _ = try await request("api/record", method: "POST",
-                              body: ["target": target, "platform": platform])
+        var body: [String: Any] = ["target": target, "platform": platform]
+        if VPSRecorderSettings.durationLimit > 0 {
+            body["duration"] = VPSRecorderSettings.durationLimit
+        }
+        if VPSRecorderSettings.maxFileGB > 0 {
+            body["max_file_gb"] = VPSRecorderSettings.maxFileGB
+        }
+        if VPSRecorderSettings.maxTotalGB > 0 {
+            body["max_total_gb"] = VPSRecorderSettings.maxTotalGB
+        }
+        _ = try await request("api/record", method: "POST", body: body)
     }
 
     static func stop(key: String) async throws {
@@ -417,6 +439,9 @@ struct VPSSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var server = VPSRecorderSettings.serverURL
     @State private var token = VPSRecorderSettings.token
+    @State private var durationLimit = VPSRecorderSettings.durationLimit
+    @State private var maxFileGB = VPSRecorderSettings.maxFileGB
+    @State private var maxTotalGB = VPSRecorderSettings.maxTotalGB
     @State private var testing = false
     @State private var result: String? = nil
 
@@ -434,6 +459,34 @@ struct VPSSettingsView: View {
                 Text("VPS 录制服务器")
             } footer: {
                 Text("填服务器地址和密钥，保存后直播间菜单点「VPS 录制」，服务器后台录，手机关了也录。录好的在录像页 VPS 栏播放/下载/删除。")
+            }
+            Section {
+                Picker("录制时长上限", selection: $durationLimit) {
+                    Text("不限").tag(0)
+                    Text("30分钟").tag(1800)
+                    Text("1小时").tag(3600)
+                    Text("2小时").tag(7200)
+                    Text("4小时").tag(14400)
+                    Text("8小时").tag(28800)
+                }
+                Picker("单文件上限", selection: $maxFileGB) {
+                    Text("不限").tag(0.0)
+                    Text("1GB").tag(1.0)
+                    Text("2GB").tag(2.0)
+                    Text("5GB").tag(5.0)
+                    Text("10GB").tag(10.0)
+                }
+                Picker("录像总占用上限", selection: $maxTotalGB) {
+                    Text("不限").tag(0.0)
+                    Text("10GB").tag(10.0)
+                    Text("20GB").tag(20.0)
+                    Text("50GB").tag(50.0)
+                    Text("100GB").tag(100.0)
+                }
+            } header: {
+                Text("自动停止")
+            } footer: {
+                Text("到时长或大小上限自动停录。总占用到上限时新录制不会开始，先删旧录像。")
             }
             Section {
                 Button {
@@ -467,6 +520,9 @@ struct VPSSettingsView: View {
     private func save() {
         VPSRecorderSettings.serverURL = server.trimmingCharacters(in: .whitespacesAndNewlines)
         VPSRecorderSettings.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        VPSRecorderSettings.durationLimit = durationLimit
+        VPSRecorderSettings.maxFileGB = maxFileGB
+        VPSRecorderSettings.maxTotalGB = maxTotalGB
     }
 
     private func test() {
