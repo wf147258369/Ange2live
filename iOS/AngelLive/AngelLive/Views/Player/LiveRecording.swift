@@ -334,6 +334,26 @@ final class LiveRecorder: ObservableObject {
             await addBytes(Int64(data.count), generation: gen)
         }
 
+        // Separate audio rendition (CB llhls: video-only variants +
+        // EXT-X-MEDIA audio). Record it alongside and mux on stop;
+        // picking only the video variant was why recordings lost
+        // sound after CB switched to direct llhls extraction.
+        let audioFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rec-audio-\(UUID().uuidString).mp4")
+        var audioHandle: FileHandle? = nil
+        var audioWritten: Int64 = 0
+        func writeAudio(_ data: Data) async {
+            guard !data.isEmpty else { return }
+            if audioHandle == nil {
+                FileManager.default.createFile(atPath: audioFile.path, contents: nil)
+                audioHandle = try? FileHandle(forWritingTo: audioFile)
+            }
+            guard let audioHandle else { return }
+            do { try audioHandle.write(contentsOf: data) } catch { return }
+            audioWritten += Int64(data.count)
+            await addBytes(Int64(data.count), generation: gen)
+        }
+
         // HLS through the player's loopback proxy (cached single-use
         // master + plugin headers on every segment). Direct files
         // keep the plain path.
@@ -350,11 +370,11 @@ final class LiveRecorder: ObservableObject {
             if let proxied = proxiedURL() {
                 await hlsLoop(playlistURL: proxied, initialText: nil,
                               headers: [:], generation: gen, session: session,
-                              write: write, written: { written })
+                              write: write, audioWrite: writeAudio, written: { written })
             } else {
                 await hlsLoop(playlistURL: url, initialText: nil,
                               headers: merged, generation: gen, session: session,
-                              write: write, written: { written })
+                              write: write, audioWrite: writeAudio, written: { written })
             }
         } else {
             // No extension: ST 原画 master looks like this, but so do
@@ -382,12 +402,12 @@ final class LiveRecorder: ObservableObject {
                     if let proxied = proxiedURL() {
                         await hlsLoop(playlistURL: proxied, initialText: nil,
                                       headers: [:], generation: gen, session: session,
-                                      write: write, written: { written })
+                                      write: write, audioWrite: writeAudio, written: { written })
                     } else {
                         await hlsLoop(playlistURL: url,
                                       initialText: String(data: data, encoding: .utf8),
                                       headers: merged, generation: gen, session: session,
-                                      write: write, written: { written })
+                                      write: write, audioWrite: writeAudio, written: { written })
                     }
                 } else {
                     var buffer = prefix
@@ -412,8 +432,80 @@ final class LiveRecorder: ObservableObject {
                          message: written > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
         }
         try? handle.close()
-        if written == 0 { try? FileManager.default.removeItem(at: file) }
-        else { Self.renameByContent(file) }
+        try? audioHandle?.close()
+        if written == 0 {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: audioFile)
+        } else if audioWritten > 0 {
+            // Merge separate audio track into the recording.
+            if await Self.muxAudio(video: file, audio: audioFile) {
+                try? FileManager.default.removeItem(at: audioFile)
+            } else {
+                // Mux failed: keep the sound as its own file next to
+                // the video instead of throwing it away.
+                let dest = file.deletingPathExtension()
+                    .appendingPathExtension("m4a")
+                try? FileManager.default.moveItem(at: audioFile, to: dest)
+            }
+            Self.renameByContent(file)
+        } else {
+            try? FileManager.default.removeItem(at: audioFile)
+            Self.renameByContent(file)
+        }
+    }
+
+    /// Merge a separately recorded audio track into the video file
+    /// (passthrough, no re-encode). Returns false if either side has
+    /// no readable track or export fails.
+    private nonisolated static func muxAudio(video: URL, audio: URL) async -> Bool {
+        let videoAsset = AVURLAsset(url: video)
+        let audioAsset = AVURLAsset(url: audio)
+        guard let videoTrack = try? await videoAsset.loadTracks(withMediaType: .video).first,
+              let audioTrack = try? await audioAsset.loadTracks(withMediaType: .audio).first
+        else { return false }
+        let composition = AVMutableComposition()
+        guard let compVideo = composition.addMutableTrack(
+                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let compAudio = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return false }
+        let videoDuration = (try? await videoAsset.load(.duration)) ?? .zero
+        let audioDuration = (try? await audioAsset.load(.duration)) ?? .zero
+        let duration = CMTimeMinimum(videoDuration, audioDuration)
+        guard duration.seconds > 0 else { return false }
+        do {
+            try compVideo.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
+            try compAudio.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration), of: audioTrack, at: .zero)
+        } catch { return false }
+        if let transform = try? await videoTrack.load(.preferredTransform) {
+            compVideo.preferredTransform = transform
+        }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rec-mux-\(UUID().uuidString).mp4")
+        guard let exporter = AVAssetExportSession(
+            asset: composition, presetName: AVAssetExportPresetPassthrough)
+        else { return false }
+        exporter.outputURL = out
+        exporter.outputFileType = .mp4
+        exporter.shouldOptimizeForNetworkUse = false
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            exporter.exportAsynchronously { cont.resume() }
+        }
+        guard exporter.status == .completed,
+              let size = try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int64,
+              size > 0 else {
+            try? FileManager.default.removeItem(at: out)
+            return false
+        }
+        do {
+            _ = try FileManager.default.replaceItemAt(video, withItemAt: out)
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: out)
+            return false
+        }
     }
 
     /// HLS segments are usually MPEG-TS; concatenating them into a
@@ -465,65 +557,30 @@ final class LiveRecorder: ObservableObject {
     private nonisolated func hlsLoop(
         playlistURL startURL: URL, initialText: String?,
         headers: [String: String], generation gen: Int, session: URLSession,
-        write: (Data) async -> Void, written: () -> Int64
+        write: (Data) async -> Void, audioWrite: (Data) async -> Void,
+        written: () -> Int64
     ) async {
         var playlistURL = startURL
+        var audioPlaylistURL: URL? = nil
         var pendingText = initialText
         var doneSet = Set<String>()
         var doneOrder: [String] = []
+        var audioDoneSet = Set<String>()
+        var audioDoneOrder: [String] = []
         var failures = 0
-        while !Task.isCancelled {
-            let text: String
-            if let pending = pendingText {
-                text = pending
-                pendingText = nil
-            } else {
-                do {
-                    let data = try await get(playlistURL, headers: headers, userAgent: nil, session: session)
-                    guard let decoded = String(data: data, encoding: .utf8),
-                          decoded.contains("#EXTM3U") else {
-                        throw URLError(.badServerResponse)
-                    }
-                    text = decoded
-                } catch {
-                    if Task.isCancelled { return }
-                    // Never auto-stop on fetch failures: lock-screen
-                    // suspension / proxy restart makes playlists fail
-                    // for a while, then they recover. Keep retrying
-                    // with backoff until 主人 stops it manually.
-                    failures += 1
-                    let wait = min(2.0 * Double(failures), 10.0)
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                    continue
-                }
-            }
 
-            if text.contains("#EXT-X-STREAM-INF") {
-                // Master: pick the highest-bandwidth variant. Separate
-                // audio renditions (CB) are not muxed in; the recording
-                // is video-only there, same as before.
-                var variants: [(Int, URL)] = []
-                var bw = 0
-                for line in text.split(separator: "\n") {
-                    let l = String(line).trimmingCharacters(in: .whitespaces)
-                    if l.hasPrefix("#EXT-X-STREAM-INF") {
-                        if let r = l.range(of: "BANDWIDTH=") {
-                            bw = Int(l[r.upperBound...].prefix { $0.isNumber }) ?? 0
-                        }
-                    } else if !l.isEmpty, !l.hasPrefix("#"),
-                              let u = URL(string: l, relativeTo: playlistURL)?.absoluteURL {
-                        variants.append((bw, u))
-                    }
-                }
-                guard let best = variants.max(by: { $0.0 < $1.0 }) else {
-                    failures += 1
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    continue
-                }
-                playlistURL = best.1
-                continue
-            }
+        func fetchPlaylist(_ url: URL) async -> String? {
+            guard let data = try? await get(url, headers: headers, userAgent: nil, session: session),
+                  let decoded = String(data: data, encoding: .utf8),
+                  decoded.contains("#EXTM3U") else { return nil }
+            return decoded
+        }
 
+        // Download new segments of one media playlist; returns
+        // (gotAny, endList).
+        func downloadSegments(text: String, base: URL,
+                              done: inout Set<String>, order: inout [String],
+                              sink: (Data) async -> Void) async -> (Bool, Bool) {
             var segments: [(URL, String?)] = []
             var pendingRange: String? = nil
             for line in text.split(separator: "\n") {
@@ -532,41 +589,128 @@ final class LiveRecorder: ObservableObject {
                     if let r = l.range(of: "URI=\""),
                        let end = l[r.upperBound...].firstIndex(of: "\""),
                        let u = URL(string: String(l[r.upperBound..<end]),
-                                   relativeTo: playlistURL)?.absoluteURL {
+                                   relativeTo: base)?.absoluteURL {
                         segments.append((u, Self.byteRange(in: l)))
                     }
                 } else if l.hasPrefix("#EXT-X-BYTERANGE:") {
                     pendingRange = Self.byteRangeValue(String(l.dropFirst("#EXT-X-BYTERANGE:".count)))
                 } else if !l.isEmpty, !l.hasPrefix("#"),
-                          let u = URL(string: l, relativeTo: playlistURL)?.absoluteURL {
+                          let u = URL(string: l, relativeTo: base)?.absoluteURL {
                     segments.append((u, pendingRange))
                     pendingRange = nil
                 }
             }
             var gotAny = false
             for (u, range) in segments {
-                if Task.isCancelled { return }
+                if Task.isCancelled { return (gotAny, false) }
                 let key = u.absoluteString + (range ?? "")
-                if doneSet.contains(key) { continue }
+                if done.contains(key) { continue }
                 if let seg = try? await get(u, headers: headers, userAgent: nil, range: range, session: session) {
-                    doneSet.insert(key)
-                    doneOrder.append(key)
-                    if doneOrder.count > 4000 {
-                        for old in doneOrder.prefix(2000) { doneSet.remove(old) }
-                        doneOrder.removeFirst(2000)
+                    done.insert(key)
+                    order.append(key)
+                    if order.count > 4000 {
+                        for old in order.prefix(2000) { done.remove(old) }
+                        order.removeFirst(2000)
                     }
-                    await write(seg)
+                    await sink(seg)
                     gotAny = true
                 }
             }
+            return (gotAny, text.contains("#EXT-X-ENDLIST"))
+        }
+
+        while !Task.isCancelled {
+            let text: String
+            if let pending = pendingText {
+                text = pending
+                pendingText = nil
+            } else if let fetched = await fetchPlaylist(playlistURL) {
+                text = fetched
+            } else {
+                if Task.isCancelled { return }
+                // Never auto-stop on fetch failures: lock-screen
+                // suspension / proxy restart makes playlists fail
+                // for a while, then they recover. Keep retrying
+                // with backoff until 主人 stops it manually.
+                failures += 1
+                let wait = min(2.0 * Double(failures), 10.0)
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                continue
+            }
+
+            if text.contains("#EXT-X-STREAM-INF") {
+                // Master: highest-bandwidth variant, plus its separate
+                // audio rendition when the variant itself carries no
+                // audio codec (CB llhls). Recording only the variant
+                // gave silent recordings; audio is recorded alongside
+                // and muxed in on stop.
+                var audioRenditions: [String: URL] = [:]
+                var variants: [(bw: Int, url: URL, audioGroup: String?, hasAudioCodec: Bool)] = []
+                var bw = 0
+                var audioGroup: String? = nil
+                var hasAudioCodec = false
+                for line in text.split(separator: "\n") {
+                    let l = String(line).trimmingCharacters(in: .whitespaces)
+                    if l.hasPrefix("#EXT-X-MEDIA:") {
+                        if l.contains("TYPE=AUDIO"),
+                           let group = Self.attribute("GROUP-ID", in: l),
+                           let uri = Self.attribute("URI", in: l),
+                           let u = URL(string: uri, relativeTo: playlistURL)?.absoluteURL {
+                            audioRenditions[group] = u
+                        }
+                    } else if l.hasPrefix("#EXT-X-STREAM-INF") {
+                        bw = 0
+                        if let r = l.range(of: "BANDWIDTH=") {
+                            bw = Int(l[r.upperBound...].prefix { $0.isNumber }) ?? 0
+                        }
+                        audioGroup = Self.attribute("AUDIO", in: l)
+                        let codecs = Self.attribute("CODECS", in: l) ?? ""
+                        hasAudioCodec = codecs.contains("mp4a") || codecs.contains("ac-3")
+                            || codecs.contains("ec-3")
+                    } else if !l.isEmpty, !l.hasPrefix("#"),
+                              let u = URL(string: l, relativeTo: playlistURL)?.absoluteURL {
+                        variants.append((bw, u, audioGroup, hasAudioCodec))
+                    }
+                }
+                guard let best = variants.max(by: { $0.bw < $1.bw }) else {
+                    failures += 1
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+                if !best.hasAudioCodec {
+                    audioPlaylistURL = best.audioGroup.flatMap { audioRenditions[$0] }
+                        ?? audioRenditions.values.first
+                }
+                playlistURL = best.url
+                continue
+            }
+
+            let (gotVideo, endList) = await downloadSegments(
+                text: text, base: playlistURL,
+                done: &doneSet, order: &doneOrder, sink: write)
+            var gotAny = gotVideo
+            if let audioURL = audioPlaylistURL,
+               let audioText = await fetchPlaylist(audioURL) {
+                let (gotAudio, _) = await downloadSegments(
+                    text: audioText, base: audioURL,
+                    done: &audioDoneSet, order: &audioDoneOrder, sink: audioWrite)
+                gotAny = gotAny || gotAudio
+            }
             if gotAny { failures = 0 }
-            if text.contains("#EXT-X-ENDLIST") {
+            if endList {
                 await finish(generation: gen,
                              message: written() > 0 ? "录好了，在底部「录像」" : "没录到画面，流可能被拦了")
                 return
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
+    }
+
+    /// Quoted attribute value from an HLS tag line, e.g. AUDIO="aac".
+    private nonisolated static func attribute(_ name: String, in line: String) -> String? {
+        guard let r = line.range(of: name + "=\""),
+              let end = line[r.upperBound...].firstIndex(of: "\"") else { return nil }
+        return String(line[r.upperBound..<end])
     }
 
     /// "BYTERANGE=\"length@offset\"" attribute -> Range header value.
@@ -938,7 +1082,7 @@ struct LiveRecordingsView: View {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: LiveRecorder.directory,
             includingPropertiesForKeys: [.fileSizeKey, .creationDateKey])) ?? []
-        items = urls.filter { ["mp4", "mov", "flv", "ts"].contains($0.pathExtension.lowercased()) }
+        items = urls.filter { ["mp4", "mov", "flv", "ts", "m4a"].contains($0.pathExtension.lowercased()) }
             .compactMap { u in
                 let v = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
                 return LiveRecordingFile(url: u, date: v?.creationDate ?? Date(),
